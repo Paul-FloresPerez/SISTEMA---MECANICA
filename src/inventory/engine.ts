@@ -1,0 +1,67 @@
+import 'server-only';
+import { and, eq, sql } from 'drizzle-orm';
+import { dbTx } from '../db/client';
+import { inventoryBalances, inventoryMovements, products, stockLocations, workshops } from '../db/schema';
+
+type Tx = Parameters<Parameters<typeof dbTx.transaction>[0]>[0];
+export type InventoryMovementInput = {
+  productId: string; locationId: string; quantity: string; unitCost?: string;
+  type: 'purchase_receipt' | 'repair_consumption' | 'sale' | 'adjustment_in' | 'adjustment_out';
+  referenceType: string; referenceId: string; reason: string; initial?: boolean; requireExisting?: boolean;
+};
+export type InventoryScope = { organizationId: string; workshopId: string; userId: string };
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const quantityPattern = /^(?:0|[1-9]\d{0,10})(?:\.\d{1,3})?$/;
+const costPattern = /^(?:0|[1-9]\d{0,11})(?:\.\d{1,6})?$/;
+const incoming = new Set(['purchase_receipt', 'adjustment_in']);
+const outgoing = new Set(['repair_consumption', 'sale', 'adjustment_out']);
+
+/** Execute only inside the caller's authenticated transaction. Use a stable source reference on retries. */
+export async function applyInventoryMovement(tx: Tx, scope: InventoryScope, input: InventoryMovementInput) {
+  const inbound = incoming.has(input?.type);
+  if (!input || (!inbound && !outgoing.has(input.type)) || !uuid.test(input.productId ?? '') || (input.locationId !== '' && !uuid.test(input.locationId ?? '')) || !uuid.test(input.referenceId ?? '') || typeof input.referenceType !== 'string' || !/^[a-z][a-z0-9_]{0,63}$/.test(input.referenceType) || typeof input.reason !== 'string' || !input.reason.trim() || input.reason.trim().length > 240 || typeof input.quantity !== 'string' || !quantityPattern.test(input.quantity) || !/[1-9]/.test(input.quantity) || (inbound && (typeof input.unitCost !== 'string' || !costPattern.test(input.unitCost)))) throw new Error('Comprueba la cantidad, el costo, el motivo y la ubicación.');
+  if (input.initial && (input.type !== 'adjustment_in' || input.referenceType !== 'initial_stock' || input.referenceId !== input.productId)) throw new Error('Referencia de apertura inválida.');
+  if (!input.initial && input.referenceType === 'initial_stock') throw new Error('Referencia de apertura inválida.');
+  // A workshop lock protects the creation of the default location and absent balance rows.
+  const [workshop] = await tx.select({ id: workshops.id }).from(workshops).where(and(eq(workshops.id, scope.workshopId), eq(workshops.organizationId, scope.organizationId), eq(workshops.isActive, true))).for('update');
+  if (!workshop) throw new Error('Taller no encontrado.');
+  const [product] = await tx.select({ id: products.id }).from(products).where(and(eq(products.id, input.productId), eq(products.organizationId, scope.organizationId), eq(products.workshopId, scope.workshopId), eq(products.isActive, true))).for('update');
+  if (!product) throw new Error('Producto activo no encontrado.');
+  let [location] = input.locationId
+    ? await tx.select({ id: stockLocations.id }).from(stockLocations).where(and(eq(stockLocations.id, input.locationId), eq(stockLocations.workshopId, scope.workshopId), eq(stockLocations.isActive, true))).limit(1)
+    : await tx.select({ id: stockLocations.id }).from(stockLocations).where(and(eq(stockLocations.workshopId, scope.workshopId), eq(stockLocations.isDefault, true), eq(stockLocations.isActive, true))).limit(1);
+  if (!location && !input.locationId) {
+    const [named] = await tx.select({ id: stockLocations.id, active: stockLocations.isActive }).from(stockLocations).where(and(eq(stockLocations.workshopId, scope.workshopId), eq(stockLocations.name, 'Almacén principal'))).limit(1);
+    const [existingDefault] = await tx.select({ id: stockLocations.id }).from(stockLocations).where(and(eq(stockLocations.workshopId, scope.workshopId), eq(stockLocations.isDefault, true))).limit(1);
+    if (existingDefault || (named && !named.active)) throw new Error('El almacén principal no está disponible.');
+    if (named) [location] = await tx.update(stockLocations).set({ isDefault: true, updatedAt: new Date() }).where(eq(stockLocations.id, named.id)).returning({ id: stockLocations.id });
+    else [location] = await tx.insert(stockLocations).values({ workshopId: scope.workshopId, name: 'Almacén principal', isDefault: true }).returning({ id: stockLocations.id });
+  }
+  if (!location) throw new Error('Ubicación activa no encontrada.');
+  const key = and(eq(inventoryBalances.productId, product.id), eq(inventoryBalances.stockLocationId, location.id), eq(inventoryBalances.workshopId, scope.workshopId), eq(inventoryBalances.organizationId, scope.organizationId));
+  const [balance] = await tx.select({ quantity: inventoryBalances.quantityOnHand, value: inventoryBalances.inventoryValue, average: inventoryBalances.averageUnitCost }).from(inventoryBalances).where(key).for('update');
+  const [duplicate] = await tx.select({ id: inventoryMovements.id }).from(inventoryMovements).where(and(eq(inventoryMovements.referenceType, input.referenceType), eq(inventoryMovements.referenceId, input.referenceId), eq(inventoryMovements.productId, product.id), eq(inventoryMovements.stockLocationId, location.id))).limit(1);
+  if (duplicate) throw new Error('Ya existe un movimiento con esta referencia.');
+  if (input.initial) {
+    const [previous] = await tx.select({ id: inventoryMovements.id }).from(inventoryMovements).where(and(eq(inventoryMovements.productId, product.id), eq(inventoryMovements.stockLocationId, location.id), eq(inventoryMovements.workshopId, scope.workshopId))).limit(1);
+    if (balance || previous) throw new Error('Ya existe inventario o movimiento para este producto y ubicación.');
+  }
+  if (input.requireExisting && !balance) throw new Error('Registra primero el stock inicial en esta ubicación.');
+  const beforeQty = balance?.quantity ?? '0', beforeValue = balance?.value ?? '0', beforeAverage = balance?.average ?? '0';
+  const [computed] = await tx.select({
+    enough: sql<boolean>`${beforeQty}::numeric >= ${input.quantity}::numeric`,
+    qty: inbound ? sql<string>`(${beforeQty}::numeric + ${input.quantity}::numeric)::text` : sql<string>`(${beforeQty}::numeric - ${input.quantity}::numeric)::text`,
+    cost: inbound ? sql<string>`round(${input.quantity}::numeric * ${input.unitCost!}::numeric, 2)::text` : sql<string>`(case when ${beforeQty}::numeric = ${input.quantity}::numeric then ${beforeValue}::numeric else least(${beforeValue}::numeric, round(${input.quantity}::numeric * ${beforeAverage}::numeric, 2)) end)::text`,
+  }).from(products).where(eq(products.id, product.id)).limit(1);
+  if (!inbound && !computed.enough) throw new Error('Las existencias son insuficientes para esta salida.');
+  const [amounts] = await tx.select({
+    value: inbound ? sql<string>`(${beforeValue}::numeric + ${computed.cost}::numeric)::text` : sql<string>`(${beforeValue}::numeric - ${computed.cost}::numeric)::text`,
+    valid: sql<boolean>`${computed.qty}::numeric <= 99999999999.999 and ${computed.cost}::numeric <= 999999999999.99`,
+  }).from(products).where(eq(products.id, product.id)).limit(1);
+  const [final] = await tx.select({ average: sql<string>`(case when ${computed.qty}::numeric = 0 then 0 else round(${amounts.value}::numeric / ${computed.qty}::numeric, 6) end)::text`, valid: sql<boolean>`${amounts.value}::numeric >= 0 and ${amounts.value}::numeric <= 999999999999.99 and (case when ${computed.qty}::numeric = 0 then 0 else round(${amounts.value}::numeric / ${computed.qty}::numeric, 6) end) <= 999999999999.999999` }).from(products).where(eq(products.id, product.id)).limit(1);
+  if (!amounts.valid || !final.valid) throw new Error('El valor total excede el límite permitido.');
+  if (balance) await tx.update(inventoryBalances).set({ quantityOnHand: computed.qty, inventoryValue: amounts.value, averageUnitCost: final.average, version: sql`${inventoryBalances.version} + 1`, updatedAt: new Date() }).where(key);
+  else await tx.insert(inventoryBalances).values({ organizationId: scope.organizationId, workshopId: scope.workshopId, productId: product.id, stockLocationId: location.id, quantityOnHand: computed.qty, inventoryValue: amounts.value, averageUnitCost: final.average, version: 1 });
+  const [movement] = await tx.insert(inventoryMovements).values({ organizationId: scope.organizationId, workshopId: scope.workshopId, productId: product.id, stockLocationId: location.id, movementType: input.type, quantityDelta: inbound ? input.quantity : `-${input.quantity}`, unitCostApplied: inbound ? input.unitCost! : beforeAverage, totalCostApplied: computed.cost, quantityBefore: beforeQty, quantityAfter: computed.qty, inventoryValueBefore: beforeValue, inventoryValueAfter: amounts.value, reason: input.reason.trim(), referenceType: input.referenceType, referenceId: input.referenceId, createdBy: scope.userId }).returning({ id: inventoryMovements.id });
+  return movement;
+}

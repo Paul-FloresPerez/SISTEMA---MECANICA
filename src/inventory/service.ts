@@ -30,7 +30,7 @@ export async function listInventoryForSession(actor: Actor) {
 }
 
 type Tx = Parameters<Parameters<typeof dbTx.transaction>[0]>[0];
-async function withAuthorizedInventoryWrite<T>(actor: Actor, work: (tx: Tx) => Promise<T>) {
+export async function withAuthorizedInventoryWrite<T>(actor: Actor, work: (tx: Tx) => Promise<T>) {
   return dbTx.transaction(async tx => {
     // Match the user administration lock order, so role changes and revocation serialize with the write.
     await tx.select({ id: organizations.id }).from(organizations).where(eq(organizations.id, actor.organizationId)).for('update');

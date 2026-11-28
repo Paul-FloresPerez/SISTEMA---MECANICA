@@ -39,6 +39,9 @@ try {
   await client.query('COMMIT');
   created = true;
   for (const { role, token } of ids) {
+    const template = await fetch('http://127.0.0.1:3109/inventario/plantilla', { headers: { cookie: `zr_session=${token}` }, redirect: 'manual' });
+    assert.equal(template.status, ['admin', 'workshop_manager'].includes(role) ? 200 : 403, `${role}: descarga de plantilla`);
+    if (template.status === 200) assert.match(template.headers.get('content-type') ?? '', /spreadsheetml/);
     for (const path of paths) {
       const response = await fetch(`http://127.0.0.1:3109${path}`, { headers: { cookie: `zr_session=${token}` }, redirect: 'manual' });
       const body = await response.text();

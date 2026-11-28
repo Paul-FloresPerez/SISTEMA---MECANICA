@@ -22,4 +22,4 @@ La implementación existente es la referencia visual. En nuevas pantallas y camb
 
 Comprobar la pantalla y sus controles en escritorio y móvil, en claro y oscuro, incluyendo contenido real, vacío, carga, errores y confirmaciones cuando correspondan. Mantener etiquetas, foco de teclado, mensajes accesibles y controles utilizables en pantallas táctiles. Los módulos aún simulados deben identificarse como tales y no presentarse como datos persistentes.
 
-Los módulos operativos sin conexión muestran estados pendientes y no cargan datos financieros de demostración. Al conectarlos, autorizar las consultas y operaciones en el servidor y enviar al navegador únicamente los datos permitidos para el rol; ocultar controles o rutas no protege los datos.
+Los módulos operativos sin conexión muestran estados pendientes y no cargan datos financieros de demostración. El catálogo de inventario usa datos persistentes; las existencias y los movimientos siguen pendientes. Al conectar cada módulo, autorizar las consultas y operaciones en el servidor y enviar al navegador únicamente los datos permitidos para el rol; ocultar controles o rutas no protege los datos.

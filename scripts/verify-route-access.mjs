@@ -24,6 +24,7 @@ try {
   await client.query('BEGIN');
   await client.query('INSERT INTO organizations(id,name) VALUES($1,$2)', [org, 'TEST ROUTE ACCESS']);
   await client.query('INSERT INTO workshops(id,organization_id,name) VALUES($1,$2,$3)', [workshop, org, 'TEST ROUTE ACCESS']);
+  await client.query("INSERT INTO products(organization_id,workshop_id,sku,name,sale_price) VALUES($1,$2,$3,$4,$5)", [org, workshop, 'TEST-ROUTE-PRIVATE', 'TEST ROUTE PRODUCT', '98765.43']);
   for (const role of Object.keys(allowed)) {
     const id = randomUUID(), token = randomBytes(32).toString('hex');
     ids.push({ id, role, token });
@@ -54,8 +55,13 @@ try {
           assert.equal(body.includes('Registrar gasto'), false, `${role}: no ofrecer operaciones pendientes`);
           if (role !== 'admin') assert.equal(body.includes('Resultado estimado'), false, `${role}: rentabilidad en el resumen`);
         }
-        if (['/reparaciones', '/reparaciones/nueva', '/reparaciones/example', '/inventario', '/ventas', '/compras-gastos', '/reportes'].includes(path)) {
+        if (['/reparaciones', '/reparaciones/nueva', '/reparaciones/example', '/ventas', '/compras-gastos', '/reportes'].includes(path)) {
           assert.ok(body.includes('Funcionalidad pendiente'), `${role} ${path}: módulo sin estado pendiente`);
+        }
+        if (path === '/inventario') {
+          assert.ok(body.includes('TEST ROUTE PRODUCT'), `${role}: producto ausente`);
+          assert.equal(body.includes('98765.43'), role !== 'mechanic', `${role}: precio de venta en respuesta`);
+          assert.equal(body.includes('Nuevo producto'), ['admin', 'workshop_manager'].includes(role), `${role}: escritura de catálogo`);
         }
       } else {
         assert.ok(denied, `${role} debería ser redirigido desde ${path} (HTTP ${response.status})`);
@@ -71,6 +77,7 @@ try {
   throw error;
 } finally {
   if (created) {
+    await client.query('DELETE FROM products WHERE workshop_id=$1 AND organization_id=$2 AND sku=$3', [workshop, org, 'TEST-ROUTE-PRIVATE']);
     await client.query('DELETE FROM sessions WHERE organization_id=$1', [org]);
     await client.query('DELETE FROM memberships WHERE organization_id=$1', [org]);
     await client.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [ids.map(({ id }) => id)]);

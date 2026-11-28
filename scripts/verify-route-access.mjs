@@ -24,7 +24,10 @@ try {
   await client.query('BEGIN');
   await client.query('INSERT INTO organizations(id,name) VALUES($1,$2)', [org, 'TEST ROUTE ACCESS']);
   await client.query('INSERT INTO workshops(id,organization_id,name) VALUES($1,$2,$3)', [workshop, org, 'TEST ROUTE ACCESS']);
-  await client.query("INSERT INTO products(organization_id,workshop_id,sku,name,sale_price) VALUES($1,$2,$3,$4,$5)", [org, workshop, 'TEST-ROUTE-PRIVATE', 'TEST ROUTE PRODUCT', '98765.43']);
+  const product = (await client.query("INSERT INTO products(organization_id,workshop_id,sku,name,sale_price) VALUES($1,$2,$3,$4,$5) RETURNING id", [org, workshop, 'TEST-ROUTE-PRIVATE', 'TEST ROUTE PRODUCT', '98765.43'])).rows[0].id;
+  const location = (await client.query("INSERT INTO stock_locations(workshop_id,name,is_default) VALUES($1,'Almacén principal',true) RETURNING id", [workshop])).rows[0].id;
+  await client.query("INSERT INTO inventory_balances(organization_id,workshop_id,product_id,stock_location_id,quantity_on_hand,inventory_value,average_unit_cost) VALUES($1,$2,$3,$4,1,87654.32,87654.320000)", [org, workshop, product, location]);
+  await client.query("INSERT INTO inventory_movements(organization_id,workshop_id,product_id,stock_location_id,movement_type,quantity_delta,unit_cost_applied,total_cost_applied,quantity_before,quantity_after,inventory_value_before,inventory_value_after,reason,reference_type,reference_id) VALUES($1,$2,$3,$4,'adjustment_in',1,87654.321123,87654.32,0,1,0,87654.32,'Stock inicial','initial_stock',$3)", [org, workshop, product, location]);
   for (const role of Object.keys(allowed)) {
     const id = randomUUID(), token = randomBytes(32).toString('hex');
     ids.push({ id, role, token });
@@ -62,6 +65,8 @@ try {
           assert.ok(body.includes('TEST ROUTE PRODUCT'), `${role}: producto ausente`);
           assert.equal(body.includes('98765.43'), role !== 'mechanic', `${role}: precio de venta en respuesta`);
           assert.equal(body.includes('Nuevo producto'), ['admin', 'workshop_manager'].includes(role), `${role}: escritura de catálogo`);
+          assert.equal(body.includes('87654.321123'), ['admin', 'workshop_manager'].includes(role), `${role}: costo en respuesta`);
+          assert.equal(body.includes('87654.32'), ['admin', 'workshop_manager'].includes(role), `${role}: valorización en respuesta`);
         }
       } else {
         assert.ok(denied, `${role} debería ser redirigido desde ${path} (HTTP ${response.status})`);
@@ -77,7 +82,10 @@ try {
   throw error;
 } finally {
   if (created) {
+    await client.query('DELETE FROM inventory_movements WHERE workshop_id=$1 AND organization_id=$2', [workshop, org]);
+    await client.query('DELETE FROM inventory_balances WHERE workshop_id=$1 AND organization_id=$2', [workshop, org]);
     await client.query('DELETE FROM products WHERE workshop_id=$1 AND organization_id=$2 AND sku=$3', [workshop, org, 'TEST-ROUTE-PRIVATE']);
+    await client.query('DELETE FROM stock_locations WHERE workshop_id=$1', [workshop]);
     await client.query('DELETE FROM sessions WHERE organization_id=$1', [org]);
     await client.query('DELETE FROM memberships WHERE organization_id=$1', [org]);
     await client.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [ids.map(({ id }) => id)]);

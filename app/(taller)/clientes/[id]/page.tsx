@@ -1,6 +1,6 @@
 import { ClientDetailPage } from '@/src/screens/ClientDetailPage';
 import { getCustomer } from '@/src/customers/service';
-import { requireRoute } from '@/src/auth/authorization';
+import { requireRoute } from '@/src/auth/route-authorization';
 import { hasPermission } from '@/src/auth/permissions';
 import { notFound } from 'next/navigation';
 import { listMotorcycles } from '@/src/motorcycles/service';

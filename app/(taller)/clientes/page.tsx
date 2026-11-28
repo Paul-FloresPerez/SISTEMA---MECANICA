@@ -1,6 +1,6 @@
 import { ClientsPage } from '@/src/screens/ClientsPage';
 import { listCustomers } from '@/src/customers/service';
-import { requireRoute } from '@/src/auth/authorization';
+import { requireRoute } from '@/src/auth/route-authorization';
 import { hasPermission } from '@/src/auth/permissions';
 
 export default async function Page({ searchParams }: { searchParams: Promise<{ q?: string | string[] }> }) {

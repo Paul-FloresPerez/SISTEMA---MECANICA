@@ -51,12 +51,17 @@ try {
             assert.equal(sidebar.includes(link), allowed[role].includes(destination), `${role}: menú de escritorio ${destination}`);
             if (!allowed[role].includes(destination)) assert.equal(mobile.includes(link), false, `${role}: menú móvil ${destination}`);
           }
-          assert.equal(body.includes('Nueva reparación'), role !== 'cashier', `${role}: acceso rápido de reparación`);
-          assert.equal(body.includes('Abrir POS'), role !== 'mechanic', `${role}: acceso rápido de ventas`);
-          assert.equal(body.includes('Registrar gasto'), ['admin', 'workshop_manager'].includes(role), `${role}: acceso rápido de gastos`);
+          assert.equal(body.includes('Registrar gasto'), false, `${role}: no ofrecer operaciones pendientes`);
+          if (role !== 'admin') assert.equal(body.includes('Resultado estimado'), false, `${role}: rentabilidad en el resumen`);
+        }
+        if (['/reparaciones', '/reparaciones/nueva', '/reparaciones/example', '/inventario', '/ventas', '/compras-gastos', '/reportes'].includes(path)) {
+          assert.ok(body.includes('Funcionalidad pendiente'), `${role} ${path}: módulo sin estado pendiente`);
         }
       } else {
         assert.ok(denied, `${role} debería ser redirigido desde ${path} (HTTP ${response.status})`);
+      }
+      for (const marker of ['ZR-LUB-1050', 'Aceite Sintético Racing 10W-50', 'Sofía Paredes', '3820', '1940']) {
+        assert.equal(body.includes(marker), false, `${role} ${path}: dato simulado presente`);
       }
     }
   }

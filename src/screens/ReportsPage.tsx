@@ -30,24 +30,6 @@ export const ReportsPage: React.FC = () => {
   );
 
   const periodSeries = useMemo(() => {
-    if (period === 'semana') {
-      return [
-        { name: 'Lun', ingresos: 380, costos: 160, resultado: 220 },
-        { name: 'Mar', ingresos: 520, costos: 240, resultado: 280 },
-        { name: 'Mié', ingresos: 440, costos: 195, resultado: 245 },
-        { name: 'Jue', ingresos: 610, costos: 270, resultado: 340 },
-        { name: 'Vie', ingresos: 690, costos: 290, resultado: 400 },
-        { name: 'Sáb', ingresos: 790, costos: 310, resultado: 480 },
-      ];
-    }
-    if (period === 'mes') {
-      return [
-        { name: 'Sem 1', ingresos: 1120, costos: 510, resultado: 610 },
-        { name: 'Sem 2', ingresos: 1380, costos: 620, resultado: 760 },
-        { name: 'Sem 3', ingresos: 1490, costos: 590, resultado: 900 },
-        { name: 'Sem 4', ingresos: 1500, costos: 570, resultado: 930 },
-      ];
-    }
     return MONTHLY_CHART_SERIES.map((m) => ({
       name: m.month,
       ingresos: m.ingresos,

@@ -1,4 +1,4 @@
-import { requireRoute } from '@/src/auth/authorization';
+import { requireRoute } from '@/src/auth/route-authorization';
 import { AccountPage } from '@/src/screens/AccountPage';
 
 export default async function Page() {

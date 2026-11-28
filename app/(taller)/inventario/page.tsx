@@ -1,7 +1,7 @@
-import { requireRoute } from '@/src/auth/authorization';
-import { InventoryPage } from '@/src/screens/InventoryPage';
+import { requireRoute } from '@/src/auth/route-authorization';
+import { PendingModule } from '@/src/components/common/PendingModule';
 
 export default async function Page() {
   await requireRoute('/inventario');
-  return <InventoryPage />;
+  return <PendingModule />;
 }

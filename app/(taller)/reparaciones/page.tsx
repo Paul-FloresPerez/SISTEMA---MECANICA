@@ -1,8 +1,7 @@
-import { requireRoute } from '@/src/auth/authorization';
-import { canAccessRoute } from '@/src/auth/route-policy';
-import { RepairsPage } from '@/src/screens/RepairsPage';
+import { requireRoute } from '@/src/auth/route-authorization';
+import { PendingModule } from '@/src/components/common/PendingModule';
 
 export default async function Page() {
-  const session = await requireRoute('/reparaciones');
-  return <RepairsPage canCreate={canAccessRoute(session.role, '/reparaciones/nueva')} />;
+  await requireRoute('/reparaciones');
+  return <PendingModule />;
 }

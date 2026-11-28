@@ -1,5 +1,5 @@
 import { SettingsPage } from '@/src/screens/SettingsPage';
-import { requireRoute } from '@/src/auth/authorization';
+import { requireRoute } from '@/src/auth/route-authorization';
 import { listUsers } from '@/src/users/service';
 
 export default async function Page() {

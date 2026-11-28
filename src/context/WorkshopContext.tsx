@@ -206,7 +206,7 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       discount: input.discount,
       total: input.total,
       paymentMethod: input.paymentMethod,
-      sellerName: 'Sofía Paredes',
+      sellerName: 'Taller',
     };
 
     setSales((prev) => [newSale, ...prev]);
@@ -229,7 +229,7 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           newStock: nextStock,
           reason: `Venta rápida POS ${newSale.code}`,
           date: now,
-          user: 'Sofía Paredes',
+          user: 'Taller',
         });
         return { ...prod, stock: nextStock };
       })
@@ -261,7 +261,7 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           newStock: created.stock,
           reason: 'Stock inicial al crear producto',
           date: getTodayIso(),
-          user: 'Sofía Paredes',
+          user: 'Taller',
         },
         ...prev,
       ]);
@@ -313,7 +313,7 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       newStock,
       reason,
       date: getTodayIso(),
-      user: 'Sofía Paredes',
+      user: 'Taller',
     };
     setMovements((prev) => [movement, ...prev]);
     notify('Movimiento registrado', `${target.name}: stock actual ${newStock} u.`);

@@ -1,7 +1,7 @@
-import { requireRoute } from '@/src/auth/authorization';
-import { PurchasesExpensesPage } from '@/src/screens/PurchasesExpensesPage';
+import { requireRoute } from '@/src/auth/route-authorization';
+import { PendingModule } from '@/src/components/common/PendingModule';
 
 export default async function Page() {
   await requireRoute('/compras-gastos');
-  return <PurchasesExpensesPage />;
+  return <PendingModule />;
 }

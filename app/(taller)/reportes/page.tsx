@@ -1,7 +1,7 @@
-import { requireRoute } from '@/src/auth/authorization';
-import { ReportsPage } from '@/src/screens/ReportsPage';
+import { requireRoute } from '@/src/auth/route-authorization';
+import { PendingModule } from '@/src/components/common/PendingModule';
 
 export default async function Page() {
   await requireRoute('/reportes');
-  return <ReportsPage />;
+  return <PendingModule />;
 }

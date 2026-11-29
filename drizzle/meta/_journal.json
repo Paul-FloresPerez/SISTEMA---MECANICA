@@ -36,6 +36,13 @@
       "when": 1795893210587,
       "tag": "0004_funny_northstar",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1795984462821,
+      "tag": "0005_sticky_franklin_richards",
+      "breakpoints": true
     }
   ]
 }

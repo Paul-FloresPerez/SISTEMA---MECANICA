@@ -1,0 +1,60 @@
+import nextEnv from '@next/env';
+import { Pool, neonConfig } from '@neondatabase/serverless';
+import ws from 'ws';
+import { randomUUID } from 'node:crypto';
+import assert from 'node:assert/strict';
+nextEnv.loadEnvConfig(process.cwd()); neonConfig.webSocketConstructor = ws;
+const { receivePurchaseForSession, getPurchaseForSession, payPurchaseForSession, returnPurchaseForSession } = await import('../src/purchases/service');
+const { dbTx } = await import('../src/db/client');
+const { applyInventoryMovement } = await import('../src/inventory/engine');
+const pool = new Pool({ connectionString: process.env.DATABASE_URL_UNPOOLED, max: 1 }); const c = await pool.connect();
+// Keep the fixture connection active while the service uses its own pool.
+const keepAlive = setInterval(() => { void c.query('SELECT 1').catch(() => {}); }, 15000);
+const org=randomUUID(), otherOrg=randomUUID(), shop=randomUUID(), foreignShop=randomUUID(), product=randomUUID(), fractional=randomUUID();
+const actor=(organizationId:string,workshopId:string,role:'admin'|'workshop_manager'|'mechanic'|'cashier')=>({sessionId:randomUUID(),userId:randomUUID(),name:'TEST RETURN',organizationId,workshopId,role,mustChangePassword:false});
+const actors=[actor(org,shop,'admin'),actor(org,shop,'workshop_manager'),actor(org,shop,'mechanic'),actor(org,shop,'cashier'),actor(otherOrg,foreignShop,'admin')];
+const today=new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Lima',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()); let created=false;
+try {
+  await c.query('BEGIN'); await c.query("INSERT INTO organizations(id,name) VALUES($1,'TEST RETURNS'),($2,'TEST RETURNS OTHER')",[org,otherOrg]);
+  await c.query("INSERT INTO workshops(id,organization_id,name) VALUES($1,$3,'TEST RETURNS'),($2,$4,'TEST OTHER')",[shop,foreignShop,org,otherOrg]);
+  await c.query("INSERT INTO products(id,organization_id,workshop_id,sku,name) VALUES($1,$3,$4,'RET-1','Producto'),($2,$3,$4,'RET-2','Fraccionado')",[product,fractional,org,shop]);
+  for(const a of actors){ await c.query('INSERT INTO users(id,full_name,username) VALUES($1,$2,$3)',[a.userId,a.name,`test-${a.userId}`]); await c.query('INSERT INTO user_credentials(user_id,password_hash) VALUES($1,$2)',[a.userId,'test']); await c.query('INSERT INTO memberships(user_id,organization_id,workshop_id,role) VALUES($1,$2,$3,$4)',[a.userId,a.organizationId,a.workshopId,a.role]); await c.query("INSERT INTO sessions(id,user_id,organization_id,workshop_id,token_hash,expires_at) VALUES($1,$2,$3,$4,$5,now()+interval '1 day')",[a.sessionId,a.userId,a.organizationId,a.workshopId,randomUUID()]); }
+  await c.query('COMMIT'); created=true;
+  const [admin,manager,mechanic,cashier,other]=actors;
+  const create=(lines:{productId:string;quantity:string;unitCost:string}[])=>({requestId:randomUUID(),supplierId:'',locationId:'',purchasedOn:today,notes:'',lines});
+  const a=create([{productId:product,quantity:'3',unitCost:'10'}]); await receivePurchaseForSession(admin,a);
+  await receivePurchaseForSession(admin,create([{productId:product,quantity:'1',unitCost:'30'}]));
+  const original=await getPurchaseForSession(admin,a.requestId); const line=original.lines[0].id;
+  const pay={requestId:randomUUID(),amount:'25',method:'cash' as const,paidOn:today,reference:'',notes:''}; await payPurchaseForSession(admin,a.requestId,pay);
+  const req={requestId:randomUUID(),reason:'Producto defectuoso',lines:[{lineId:line,quantity:'1'}]};
+  for(const unauthorized of [manager,mechanic,cashier,other]) await assert.rejects(returnPurchaseForSession(unauthorized,a.requestId,req));
+  await assert.rejects(returnPurchaseForSession(admin,a.requestId,{...req,requestId:randomUUID(),reason:' '}));
+  await assert.rejects(returnPurchaseForSession(admin,a.requestId,{...req,requestId:randomUUID(),lines:[...req.lines,...req.lines]}));
+  const rollbackId=randomUUID(); await assert.rejects(returnPurchaseForSession(admin,a.requestId,{...req,requestId:rollbackId,lines:[req.lines[0],{lineId:randomUUID(),quantity:'1'}]}));
+  assert.equal((await c.query('SELECT count(*)::int n FROM purchase_returns WHERE id=$1',[rollbackId])).rows[0].n,0);
+  assert.equal((await getPurchaseForSession(admin,a.requestId)).lines[0].returned,'0');
+  const race=await Promise.allSettled([returnPurchaseForSession(admin,a.requestId,req),returnPurchaseForSession(admin,a.requestId,req)]); assert.equal(race.filter(x=>x.status==='fulfilled').length,1);
+  let detail=await getPurchaseForSession(admin,a.requestId); assert.equal(detail.total,'30.00'); assert.equal(detail.credit,'10.00'); assert.equal(detail.net,'20.00'); assert.equal(detail.favor,'5.00'); assert.equal(detail.balance,'0.00'); assert.equal(detail.paid,'25.00'); assert.equal(detail.returns[0].inventoryCost,'15.00'); assert.equal(detail.lines[0].returned,'1.000');
+  await assert.rejects(payPurchaseForSession(manager,a.requestId,{...pay,requestId:randomUUID(),amount:'1'}));
+  const originalPay=await c.query('SELECT amount::text,status FROM payments WHERE idempotency_key=$1',[pay.requestId]); assert.deepEqual(originalPay.rows[0],{amount:'25.00',status:'confirmed'});
+  const over=await Promise.allSettled([returnPurchaseForSession(admin,a.requestId,{...req,requestId:randomUUID(),lines:[{lineId:line,quantity:'1.5'}]}),returnPurchaseForSession(admin,a.requestId,{...req,requestId:randomUUID(),lines:[{lineId:line,quantity:'1.5'}]})]); assert.equal(over.filter(x=>x.status==='fulfilled').length,1);
+  detail=await getPurchaseForSession(admin,a.requestId); assert.equal(detail.credit,'25.00'); assert.equal(detail.net,'5.00'); assert.equal(detail.favor,'20.00');
+  await assert.rejects(returnPurchaseForSession(admin,a.requestId,{...req,requestId:randomUUID(),lines:[{lineId:line,quantity:'1'}]}));
+  await dbTx.transaction(tx=>applyInventoryMovement(tx,admin,{productId:product,locationId:'',quantity:'1.5',type:'adjustment_out',referenceType:'test_return',referenceId:randomUUID(),reason:'Consumo de prueba',requireExisting:true}));
+  const noStock=randomUUID(); await assert.rejects(returnPurchaseForSession(admin,a.requestId,{...req,requestId:noStock,lines:[{lineId:line,quantity:'0.5'}]}),/insuficientes/);
+  assert.equal((await c.query('SELECT count(*)::int n FROM purchase_returns WHERE id=$1',[noStock])).rows[0].n,0);
+  const f=create([{productId:fractional,quantity:'0.003',unitCost:'5'}]); await receivePurchaseForSession(admin,f); const fl=(await getPurchaseForSession(admin,f.requestId)).lines[0].id;
+  for(let i=0;i<3;i++) await returnPurchaseForSession(admin,f.requestId,{requestId:randomUUID(),reason:'Fraccionado',lines:[{lineId:fl,quantity:'0.001'}]});
+  const fd=await getPurchaseForSession(admin,f.requestId); assert.equal(fd.total,'0.02'); assert.equal(fd.credit,'0.02'); assert.equal(fd.net,'0.00'); assert.deepEqual(fd.returns.map(x=>x.credit).sort(),['0.00','0.01','0.01']);
+  const fb=await c.query('SELECT quantity_on_hand::text,inventory_value::text FROM inventory_balances WHERE product_id=$1',[fractional]); assert.deepEqual(fb.rows[0],{quantity_on_hand:'0.000',inventory_value:'0.00'});
+  const concurrent=create([{productId:fractional,quantity:'1',unitCost:'10'}]); await receivePurchaseForSession(admin,concurrent);
+  const concurrentLine=(await getPurchaseForSession(admin,concurrent.requestId)).lines[0].id;
+  const paymentRace=await Promise.allSettled([returnPurchaseForSession(admin,concurrent.requestId,{requestId:randomUUID(),reason:'Simultánea',lines:[{lineId:concurrentLine,quantity:'1'}]}),payPurchaseForSession(manager,concurrent.requestId,{...pay,requestId:randomUUID(),amount:'10'})]);
+  assert.equal(paymentRace[0].status,'fulfilled'); const concurrentDetail=await getPurchaseForSession(admin,concurrent.requestId);
+  assert.equal(concurrentDetail.net,'0.00'); assert.equal(concurrentDetail.favor,paymentRace[1].status==='fulfilled'?'10.00':'0.00');
+  const counts=await c.query("SELECT (SELECT count(*)::int FROM payments WHERE organization_id=$1) payments,(SELECT count(*)::int FROM operating_expenses WHERE organization_id=$1) expenses,(SELECT count(*)::int FROM audit_logs WHERE organization_id=$1 AND action='purchase.returned') audits",[org]); assert.deepEqual(counts.rows[0],{payments:paymentRace[1].status==='fulfilled'?2:1,expenses:0,audits:6});
+  console.log('Devoluciones: crédito histórico y redondeo, promedio, saldos, permisos, concurrencia y atomicidad verificados en Neon.');
+} finally {
+  clearInterval(keepAlive);
+  if(created){ await c.query('BEGIN'); try { await c.query('DELETE FROM audit_logs WHERE organization_id IN ($1,$2)',[org,otherOrg]); await c.query('DELETE FROM payment_allocations WHERE payment_id IN (SELECT id FROM payments WHERE organization_id=$1)',[org]); await c.query('DELETE FROM payments WHERE organization_id=$1',[org]); await c.query('DELETE FROM purchase_return_lines WHERE purchase_return_id IN (SELECT id FROM purchase_returns WHERE organization_id=$1)',[org]); await c.query('DELETE FROM purchase_returns WHERE organization_id=$1',[org]); await c.query('DELETE FROM purchase_lines WHERE organization_id=$1',[org]); await c.query('DELETE FROM inventory_movements WHERE organization_id=$1',[org]); await c.query('DELETE FROM inventory_balances WHERE organization_id=$1',[org]); await c.query('DELETE FROM purchases WHERE organization_id=$1',[org]); await c.query('DELETE FROM sessions WHERE organization_id IN ($1,$2)',[org,otherOrg]); await c.query('DELETE FROM memberships WHERE organization_id IN ($1,$2)',[org,otherOrg]); await c.query('DELETE FROM users WHERE id=ANY($1::uuid[])',[actors.map(a=>a.userId)]); await c.query('DELETE FROM products WHERE organization_id=$1',[org]); await c.query('DELETE FROM stock_locations WHERE workshop_id IN ($1,$2)',[shop,foreignShop]); await c.query('DELETE FROM workshops WHERE organization_id IN ($1,$2)',[org,otherOrg]); await c.query('DELETE FROM organizations WHERE id IN ($1,$2)',[org,otherOrg]); await c.query('COMMIT'); } catch(e){ await c.query('ROLLBACK'); throw e; } } else await c.query('ROLLBACK'); c.release(); await pool.end();
+}

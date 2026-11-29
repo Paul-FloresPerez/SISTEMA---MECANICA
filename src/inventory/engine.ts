@@ -6,7 +6,7 @@ import { inventoryBalances, inventoryMovements, products, stockLocations, worksh
 type Tx = Parameters<Parameters<typeof dbTx.transaction>[0]>[0];
 export type InventoryMovementInput = {
   productId: string; locationId: string; quantity: string; unitCost?: string;
-  type: 'purchase_receipt' | 'repair_consumption' | 'sale' | 'adjustment_in' | 'adjustment_out';
+  type: 'purchase_receipt' | 'purchase_return' | 'repair_consumption' | 'sale' | 'adjustment_in' | 'adjustment_out';
   referenceType: string; referenceId: string; reason: string; initial?: boolean; requireExisting?: boolean;
 };
 export type InventoryScope = { organizationId: string; workshopId: string; userId: string };
@@ -14,7 +14,7 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const quantityPattern = /^(?:0|[1-9]\d{0,10})(?:\.\d{1,3})?$/;
 const costPattern = /^(?:0|[1-9]\d{0,11})(?:\.\d{1,6})?$/;
 const incoming = new Set(['purchase_receipt', 'adjustment_in']);
-const outgoing = new Set(['repair_consumption', 'sale', 'adjustment_out']);
+const outgoing = new Set(['purchase_return', 'repair_consumption', 'sale', 'adjustment_out']);
 
 /** Execute only inside the caller's authenticated transaction. Use a stable source reference on retries. */
 export async function applyInventoryMovement(tx: Tx, scope: InventoryScope, input: InventoryMovementInput) {
@@ -25,10 +25,10 @@ export async function applyInventoryMovement(tx: Tx, scope: InventoryScope, inpu
   // A workshop lock protects the creation of the default location and absent balance rows.
   const [workshop] = await tx.select({ id: workshops.id }).from(workshops).where(and(eq(workshops.id, scope.workshopId), eq(workshops.organizationId, scope.organizationId), eq(workshops.isActive, true))).for('update');
   if (!workshop) throw new Error('Taller no encontrado.');
-  const [product] = await tx.select({ id: products.id }).from(products).where(and(eq(products.id, input.productId), eq(products.organizationId, scope.organizationId), eq(products.workshopId, scope.workshopId), eq(products.isActive, true))).for('update');
+  const [product] = await tx.select({ id: products.id }).from(products).where(and(eq(products.id, input.productId), eq(products.organizationId, scope.organizationId), eq(products.workshopId, scope.workshopId), input.type === 'purchase_return' ? undefined : eq(products.isActive, true))).for('update');
   if (!product) throw new Error('Producto activo no encontrado.');
   let [location] = input.locationId
-    ? await tx.select({ id: stockLocations.id }).from(stockLocations).where(and(eq(stockLocations.id, input.locationId), eq(stockLocations.workshopId, scope.workshopId), eq(stockLocations.isActive, true))).limit(1)
+    ? await tx.select({ id: stockLocations.id }).from(stockLocations).where(and(eq(stockLocations.id, input.locationId), eq(stockLocations.workshopId, scope.workshopId), input.type === 'purchase_return' ? undefined : eq(stockLocations.isActive, true))).limit(1)
     : await tx.select({ id: stockLocations.id }).from(stockLocations).where(and(eq(stockLocations.workshopId, scope.workshopId), eq(stockLocations.isDefault, true), eq(stockLocations.isActive, true))).limit(1);
   if (!location && !input.locationId) {
     const [named] = await tx.select({ id: stockLocations.id, active: stockLocations.isActive }).from(stockLocations).where(and(eq(stockLocations.workshopId, scope.workshopId), eq(stockLocations.name, 'Almacén principal'))).limit(1);

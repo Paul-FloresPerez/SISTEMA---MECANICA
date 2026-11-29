@@ -1,0 +1,2 @@
+ALTER TABLE "purchase_return_lines" ADD COLUMN "credit_amount" numeric(14, 2) NOT NULL;--> statement-breakpoint
+ALTER TABLE "purchase_return_lines" ADD CONSTRAINT "purchase_return_lines_credit_check" CHECK ("purchase_return_lines"."credit_amount" >= 0);

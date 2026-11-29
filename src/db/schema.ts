@@ -541,6 +541,7 @@ export const purchaseReturnLines = pgTable('purchase_return_lines', {
   purchaseLineId: uuid('purchase_line_id').notNull().references(() => purchaseLines.id, { onDelete: 'restrict' }),
   quantity: quantity('quantity').notNull(),
   unitCostSnapshot: money('unit_cost_snapshot').notNull(),
+  creditAmount: money('credit_amount').notNull(),
   inventoryMovementId: uuid('inventory_movement_id'),
   createdAt: createdAt(),
 }, (table) => [
@@ -548,6 +549,7 @@ export const purchaseReturnLines = pgTable('purchase_return_lines', {
   index('purchase_return_lines_purchase_line_id_idx').on(table.purchaseLineId),
   check('purchase_return_lines_quantity_check', sql`${table.quantity} > 0`),
   check('purchase_return_lines_cost_check', sql`${table.unitCostSnapshot} >= 0`),
+  check('purchase_return_lines_credit_check', sql`${table.creditAmount} >= 0`),
 ]);
 
 export const operatingExpenses = pgTable('operating_expenses', {

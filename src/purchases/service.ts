@@ -6,7 +6,7 @@ import { purchases, purchaseLines, inventoryMovements, products, stockLocations,
 import { requirePermission } from '../auth/authorization';
 import { hasPermission } from '../auth/permissions';
 import type { getSession } from '../auth/session';
-import { applyInventoryMovement } from '../inventory/engine';
+import { applyInventoryMovement, reversePurchaseReceipts } from '../inventory/engine';
 import { voidPaymentInTransaction } from '../payments/void';
 
 type Actor = NonNullable<Awaited<ReturnType<typeof getSession>>>;
@@ -25,7 +25,8 @@ function validDate(value: string) { if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || va
 const paidExpression = sql<string>`coalesce((select sum(${paymentAllocations.amount}) from ${paymentAllocations} join ${payments} on ${payments.id} = ${paymentAllocations.paymentId} where ${paymentAllocations.purchaseId} = ${purchases.id} and ${payments.organizationId} = ${purchases.organizationId} and ${payments.workshopId} = ${purchases.workshopId} and ${payments.direction} = 'outbound' and ${payments.status} = 'confirmed'), 0)::text`;
 const refundExpression = sql<string>`coalesce((select sum(${paymentAllocations.amount}) from ${paymentAllocations} join ${payments} on ${payments.id} = ${paymentAllocations.paymentId} where ${paymentAllocations.purchaseId} = ${purchases.id} and ${payments.organizationId} = ${purchases.organizationId} and ${payments.workshopId} = ${purchases.workshopId} and ${payments.direction} = 'inbound' and ${payments.status} = 'confirmed'), 0)::text`;
 const creditExpression = sql<string>`coalesce((select sum(${purchaseReturnLines.creditAmount}) from ${purchaseReturnLines} join ${purchaseReturns} on ${purchaseReturns.id} = ${purchaseReturnLines.purchaseReturnId} where ${purchaseReturns.purchaseId} = ${purchases.id} and ${purchaseReturns.organizationId} = ${purchases.organizationId} and ${purchaseReturns.workshopId} = ${purchases.workshopId} and ${purchaseReturns.status} = 'completed'), 0)::text`;
-function financial<T extends { total: string; paid: string; refunded: string; credit: string }>(row: T) {
+function financial<T extends { total: string; paid: string; refunded: string; credit: string; status: string }>(row: T) {
+  if (row.status === 'voided') return { ...row, net: '0.00', disbursed: '0.00', balance: '0.00', favor: '0.00', financialStatus: 'voided' as const };
   const total = scaled(row.total, 2), paid = scaled(row.paid, 2), credit = scaled(row.credit, 2), net = total - credit, refunded = scaled(row.refunded, 2), disbursed = paid - refunded;
   const balance = net > disbursed ? net - disbursed : 0n, favor = disbursed > net ? disbursed - net : 0n;
   return { ...row, net: moneyFromCents(net), disbursed: moneyFromCents(disbursed), balance: moneyFromCents(balance), favor: moneyFromCents(favor), financialStatus: favor > 0n ? 'credit' as const : net === 0n ? 'no_payment_required' as const : balance === 0n ? 'paid' as const : disbursed > 0n ? 'partial' as const : 'pending' as const };
@@ -112,6 +113,28 @@ export async function voidPurchasePaymentForSession(actor: Actor, purchaseId: st
   });
 }
 
+export async function voidPurchase(purchaseId: string, reason: string) { return voidPurchaseForSession(await requirePermission('settings:manage'), purchaseId, reason); }
+export async function voidPurchaseForSession(actor: Actor, purchaseId: string, reason: string) {
+  if (typeof purchaseId !== 'string' || !uuid.test(purchaseId)) throw new Error('Compra recibida no encontrada.');
+  if (typeof reason !== 'string' || !reason.trim() || reason.trim().length > 2000) throw new Error('Indica un motivo de anulación de hasta 2000 caracteres.');
+  return dbTx.transaction(async tx => {
+    await lockActor(tx, actor, true);
+    const [purchase] = await tx.select({ id: purchases.id, status: purchases.status }).from(purchases).where(and(eq(purchases.id, purchaseId), eq(purchases.organizationId, actor.organizationId), eq(purchases.workshopId, actor.workshopId))).for('update');
+    if (!purchase || purchase.status !== 'received') throw new Error('Compra recibida no encontrada o ya anulada.');
+    const [payment] = await tx.select({ id: payments.id }).from(paymentAllocations).innerJoin(payments, eq(payments.id, paymentAllocations.paymentId)).where(and(eq(paymentAllocations.purchaseId, purchaseId), eq(payments.organizationId, actor.organizationId), eq(payments.workshopId, actor.workshopId), eq(payments.status, 'confirmed'))).limit(1);
+    if (payment) throw new Error('No se puede anular: la compra tiene pagos o reembolsos confirmados.');
+    const [priorReturn] = await tx.select({ id: purchaseReturns.id }).from(purchaseReturns).where(and(eq(purchaseReturns.purchaseId, purchaseId), eq(purchaseReturns.organizationId, actor.organizationId), eq(purchaseReturns.workshopId, actor.workshopId))).limit(1);
+    if (priorReturn) throw new Error('No se puede anular: la compra tiene devoluciones previas.');
+    const lines = await tx.select({ lineId: purchaseLines.id, productId: purchaseLines.productId, destination: purchaseLines.destination, movementId: purchaseLines.inventoryMovementId, linkedId: inventoryMovements.id, movementProduct: inventoryMovements.productId, referenceType: inventoryMovements.referenceType, referenceId: inventoryMovements.referenceId, type: inventoryMovements.movementType }).from(purchaseLines)
+      .leftJoin(inventoryMovements, and(eq(inventoryMovements.id, purchaseLines.inventoryMovementId), eq(inventoryMovements.organizationId, actor.organizationId), eq(inventoryMovements.workshopId, actor.workshopId)))
+      .where(and(eq(purchaseLines.purchaseId, purchaseId), eq(purchaseLines.organizationId, actor.organizationId), eq(purchaseLines.workshopId, actor.workshopId)));
+    if (!lines.length || lines.some(line => !line.movementId || line.linkedId !== line.movementId || !line.productId || line.productId !== line.movementProduct || line.destination !== 'inventory' || line.type !== 'purchase_receipt' || line.referenceType !== 'purchase_line' || line.referenceId !== line.lineId)) throw new Error('Recepciones de compra inválidas.');
+    await reversePurchaseReceipts(tx, actor, lines.map(line => line.movementId!), purchaseId);
+    await tx.update(purchases).set({ status: 'voided', voidedAt: new Date(), voidedBy: actor.userId, voidReason: reason.trim(), updatedAt: new Date() }).where(and(eq(purchases.id, purchaseId), eq(purchases.organizationId, actor.organizationId), eq(purchases.workshopId, actor.workshopId), eq(purchases.status, 'received')));
+    await tx.insert(auditLogs).values({ organizationId: actor.organizationId, workshopId: actor.workshopId, actorUserId: actor.userId, action: 'purchase.voided', entityType: 'purchase', entityId: purchaseId, metadata: { reason: reason.trim() } });
+  });
+}
+
 export async function returnPurchase(purchaseId: string, input: ReturnInput) { return returnPurchaseForSession(await requirePermission('settings:manage'), purchaseId, input); }
 export async function returnPurchaseForSession(actor: Actor, purchaseId: string, input: ReturnInput) {
   if (typeof purchaseId !== 'string' || !uuid.test(purchaseId) || !input || typeof input.requestId !== 'string' || !uuid.test(input.requestId) || typeof input.reason !== 'string' || !input.reason.trim() || input.reason.trim().length > 2000 || !Array.isArray(input.lines) || !input.lines.length || input.lines.length > 30) throw new Error('Comprueba las partidas y el motivo de la devolución.');
@@ -167,7 +190,7 @@ export async function getPurchase(id: string) { return getPurchaseForSession(awa
 export async function getPurchaseForSession(actor: Actor, id: string) {
   permitted(actor, 'purchases:read');
   if (typeof id !== 'string' || !uuid.test(id)) throw new Error('Compra no encontrada.');
-  const [purchase] = await dbQuery.select({ id: purchases.id, code: purchases.code, purchasedOn: purchases.purchasedOn, status: purchases.status, total: purchases.total, paid: paidExpression, refunded: refundExpression, credit: creditExpression, notes: purchases.notes, supplierName: suppliers.name }).from(purchases)
+  const [purchase] = await dbQuery.select({ id: purchases.id, code: purchases.code, purchasedOn: purchases.purchasedOn, status: purchases.status, total: purchases.total, paid: paidExpression, refunded: refundExpression, credit: creditExpression, notes: purchases.notes, voidReason: purchases.voidReason, voidedBy: purchases.voidedBy, voidedAt: sql<string | null>`to_char(${purchases.voidedAt} at time zone 'America/Lima', 'YYYY-MM-DD HH24:MI')`, supplierName: suppliers.name }).from(purchases)
     .leftJoin(suppliers, and(eq(purchases.supplierId, suppliers.id), eq(suppliers.organizationId, actor.organizationId)))
     .where(and(eq(purchases.id, id), eq(purchases.organizationId, actor.organizationId), eq(purchases.workshopId, actor.workshopId))).limit(1);
   if (!purchase) throw new Error('Compra no encontrada.');
@@ -183,7 +206,8 @@ export async function getPurchaseForSession(actor: Actor, id: string) {
   const credit = moneyFromCents(returns.reduce((sum, entry) => sum + scaled(entry.credit, 2), 0n));
   const paid = moneyFromCents(history.reduce((sum, entry) => sum + (entry.status === 'confirmed' && entry.direction === 'outbound' ? scaled(entry.amount, 2) : 0n), 0n));
   const refunded = moneyFromCents(history.reduce((sum, entry) => sum + (entry.status === 'confirmed' && entry.direction === 'inbound' ? scaled(entry.amount, 2) : 0n), 0n));
-  return { ...financial({ ...purchase, paid, refunded, credit }), lines, returns, history, canVoid: actor.role === 'admin' };
+  const [voidActor] = purchase.voidedBy ? await dbQuery.select({ name: users.fullName }).from(users).where(eq(users.id, purchase.voidedBy)).limit(1) : [];
+  return { ...financial({ ...purchase, paid, refunded, credit }), voidedByName: voidActor?.name ?? null, lines, returns, history, canVoid: actor.role === 'admin' };
 
 }
 

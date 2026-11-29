@@ -1,0 +1,3 @@
+ALTER TABLE "inventory_movements" ADD COLUMN "balance_version" integer;--> statement-breakpoint
+CREATE UNIQUE INDEX "inventory_movements_balance_version_unique" ON "inventory_movements" USING btree ("product_id","stock_location_id","balance_version") WHERE "inventory_movements"."balance_version" is not null;--> statement-breakpoint
+ALTER TABLE "inventory_movements" ADD CONSTRAINT "inventory_movements_version_check" CHECK ("inventory_movements"."balance_version" is null or "inventory_movements"."balance_version" > 0);

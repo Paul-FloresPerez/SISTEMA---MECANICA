@@ -1,5 +1,5 @@
 import 'server-only';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, sql, inArray } from 'drizzle-orm';
 import { dbTx } from '../db/client';
 import { inventoryBalances, inventoryMovements, products, stockLocations, workshops } from '../db/schema';
 
@@ -60,8 +60,53 @@ export async function applyInventoryMovement(tx: Tx, scope: InventoryScope, inpu
   }).from(products).where(eq(products.id, product.id)).limit(1);
   const [final] = await tx.select({ average: sql<string>`(case when ${computed.qty}::numeric = 0 then 0 else round(${amounts.value}::numeric / ${computed.qty}::numeric, 6) end)::text`, valid: sql<boolean>`${amounts.value}::numeric >= 0 and ${amounts.value}::numeric <= 999999999999.99 and (case when ${computed.qty}::numeric = 0 then 0 else round(${amounts.value}::numeric / ${computed.qty}::numeric, 6) end) <= 999999999999.999999` }).from(products).where(eq(products.id, product.id)).limit(1);
   if (!amounts.valid || !final.valid) throw new Error('El valor total excede el límite permitido.');
-  if (balance) await tx.update(inventoryBalances).set({ quantityOnHand: computed.qty, inventoryValue: amounts.value, averageUnitCost: final.average, version: sql`${inventoryBalances.version} + 1`, updatedAt: new Date() }).where(key);
-  else await tx.insert(inventoryBalances).values({ organizationId: scope.organizationId, workshopId: scope.workshopId, productId: product.id, stockLocationId: location.id, quantityOnHand: computed.qty, inventoryValue: amounts.value, averageUnitCost: final.average, version: 1 });
-  const [movement] = await tx.insert(inventoryMovements).values({ organizationId: scope.organizationId, workshopId: scope.workshopId, productId: product.id, stockLocationId: location.id, movementType: input.type, quantityDelta: inbound ? input.quantity : `-${input.quantity}`, unitCostApplied: inbound ? input.unitCost! : beforeAverage, totalCostApplied: computed.cost, quantityBefore: beforeQty, quantityAfter: computed.qty, inventoryValueBefore: beforeValue, inventoryValueAfter: amounts.value, reason: input.reason.trim(), referenceType: input.referenceType, referenceId: input.referenceId, createdBy: scope.userId }).returning({ id: inventoryMovements.id });
+  const [updated] = balance ? await tx.update(inventoryBalances).set({ quantityOnHand: computed.qty, inventoryValue: amounts.value, averageUnitCost: final.average, version: sql`${inventoryBalances.version} + 1`, updatedAt: new Date() }).where(key).returning({ version: inventoryBalances.version }) : await tx.insert(inventoryBalances).values({ organizationId: scope.organizationId, workshopId: scope.workshopId, productId: product.id, stockLocationId: location.id, quantityOnHand: computed.qty, inventoryValue: amounts.value, averageUnitCost: final.average, version: 1 }).returning({ version: inventoryBalances.version });
+  const [movement] = await tx.insert(inventoryMovements).values({ organizationId: scope.organizationId, workshopId: scope.workshopId, productId: product.id, stockLocationId: location.id, movementType: input.type, quantityDelta: inbound ? input.quantity : `-${input.quantity}`, unitCostApplied: inbound ? input.unitCost! : beforeAverage, totalCostApplied: computed.cost, quantityBefore: beforeQty, quantityAfter: computed.qty, inventoryValueBefore: beforeValue, inventoryValueAfter: amounts.value, reason: input.reason.trim(), referenceType: input.referenceType, referenceId: input.referenceId, balanceVersion: updated.version, createdBy: scope.userId }).returning({ id: inventoryMovements.id });
   return movement;
+}
+
+
+function decimalUnits(value: string, scale: number) {
+  const [whole, fraction = ''] = value.split('.');
+  return BigInt(whole) * 10n ** BigInt(scale) + BigInt(fraction.padEnd(scale, '0'));
+}
+function averageFromSnapshot(value: string, qty: string) {
+  const q = decimalUnits(qty, 3), cents = decimalUnits(value, 2);
+  const micro = q === 0n ? 0n : (cents * 10_000_000n + q / 2n) / q;
+  return `${micro / 1_000_000n}.${(micro % 1_000_000n).toString().padStart(6, '0')}`;
+}
+/** Reverse a whole set of purchase receipts only if they are the unmodified tail of every affected balance. */
+export async function reversePurchaseReceipts(tx: Tx, scope: InventoryScope, ids: string[], purchaseId: string) {
+  if (!ids.length || new Set(ids).size !== ids.length || !ids.every(id => uuid.test(id)) || !uuid.test(purchaseId)) throw new Error('Recepciones de compra inválidas.');
+  const sources = await tx.select().from(inventoryMovements).where(and(inArray(inventoryMovements.id, ids), eq(inventoryMovements.organizationId, scope.organizationId), eq(inventoryMovements.workshopId, scope.workshopId), eq(inventoryMovements.movementType, 'purchase_receipt')));
+  if (sources.length !== ids.length) throw new Error('Recepciones de compra inválidas.');
+  const groups = new Map<string, typeof sources>();
+  for (const source of sources) { const key = `${source.productId}:${source.stockLocationId}`; const group = groups.get(key) ?? []; group.push(source); groups.set(key, group); }
+  for (const group of groups.values()) {
+    const first = group[0];
+    const key = and(eq(inventoryBalances.productId, first.productId), eq(inventoryBalances.stockLocationId, first.stockLocationId), eq(inventoryBalances.organizationId, scope.organizationId), eq(inventoryBalances.workshopId, scope.workshopId));
+    const [balance] = await tx.select().from(inventoryBalances).where(key).for('update');
+    if (!balance) throw new Error('No se puede anular: falta el saldo de inventario.');
+    if (group.every(m => m.balanceVersion !== null)) {
+      group.sort((a,b) => b.balanceVersion! - a.balanceVersion!);
+      if (group[0].balanceVersion !== balance.version || group.some((m,i) => m.balanceVersion !== balance.version - i)) throw new Error('No se puede anular: existen movimientos posteriores de inventario.');
+    } else {
+      // Legacy receipts are safe only when they comprise the entire recorded history of this balance.
+      const all = await tx.select({ id: inventoryMovements.id }).from(inventoryMovements).where(and(eq(inventoryMovements.productId, first.productId), eq(inventoryMovements.stockLocationId, first.stockLocationId), eq(inventoryMovements.organizationId, scope.organizationId), eq(inventoryMovements.workshopId, scope.workshopId)));
+      if (group.some(m => m.balanceVersion !== null) || all.length !== group.length || balance.version !== group.length || all.some(m => !ids.includes(m.id))) throw new Error('No se puede anular: el historial anterior no permite verificar el orden.');
+      group.sort((a,b) => decimalUnits(a.quantityAfter,3) > decimalUnits(b.quantityAfter,3) ? -1 : 1);
+      if (decimalUnits(group[group.length - 1].quantityBefore,3) !== 0n || decimalUnits(group[group.length - 1].inventoryValueBefore,2) !== 0n) throw new Error('No se puede anular: el historial anterior no permite verificar el orden.');
+    }
+    let qty = balance.quantityOnHand, value = balance.inventoryValue, avg = balance.averageUnitCost;
+    for (const source of group) {
+      if (source.reversesMovementId || source.quantityDelta.startsWith('-') || decimalUnits(source.quantityDelta,3) <= 0n || decimalUnits(source.quantityBefore,3) + decimalUnits(source.quantityDelta,3) !== decimalUnits(source.quantityAfter,3) || decimalUnits(source.inventoryValueBefore,2) + decimalUnits(source.totalCostApplied,2) !== decimalUnits(source.inventoryValueAfter,2)) throw new Error('Recepciones de compra inválidas.');
+      if (decimalUnits(source.quantityAfter,3) !== decimalUnits(qty,3) || decimalUnits(source.inventoryValueAfter,2) !== decimalUnits(value,2) || decimalUnits(avg,6) !== decimalUnits(averageFromSnapshot(value,qty),6)) throw new Error('No se puede anular: el saldo no coincide con la recepción.');
+      const [reversed] = await tx.select({ id: inventoryMovements.id }).from(inventoryMovements).where(eq(inventoryMovements.reversesMovementId,source.id)).limit(1);
+      if (reversed) throw new Error('No se puede anular: la recepción ya fue revertida.');
+      const nextAvg = averageFromSnapshot(source.inventoryValueBefore, source.quantityBefore);
+      const [updated] = await tx.update(inventoryBalances).set({ quantityOnHand: source.quantityBefore, inventoryValue: source.inventoryValueBefore, averageUnitCost: nextAvg, version: sql`${inventoryBalances.version} + 1`, updatedAt: new Date() }).where(key).returning({ version: inventoryBalances.version });
+      await tx.insert(inventoryMovements).values({ organizationId: scope.organizationId, workshopId: scope.workshopId, productId: source.productId, stockLocationId: source.stockLocationId, movementType: 'void_reversal', quantityDelta: `-${source.quantityDelta}`, unitCostApplied: source.unitCostApplied, totalCostApplied: source.totalCostApplied, quantityBefore: source.quantityAfter, quantityAfter: source.quantityBefore, inventoryValueBefore: source.inventoryValueAfter, inventoryValueAfter: source.inventoryValueBefore, reason: `Anulación de compra ${purchaseId}`, referenceType: 'purchase_void', referenceId: source.id, reversesMovementId: source.id, balanceVersion: updated.version, createdBy: scope.userId });
+      qty = source.quantityBefore; value = source.inventoryValueBefore; avg = nextAvg;
+    }
+  }
 }

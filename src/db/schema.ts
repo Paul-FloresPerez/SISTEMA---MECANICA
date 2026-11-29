@@ -656,6 +656,7 @@ export const inventoryMovements = pgTable('inventory_movements', {
   referenceType: varchar('reference_type', { length: 64 }).notNull(),
   referenceId: uuid('reference_id').notNull(),
   reversesMovementId: uuid('reverses_movement_id'),
+  balanceVersion: integer('balance_version'),
   createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
   createdAt: createdAt(),
 }, (table) => [
@@ -664,7 +665,9 @@ export const inventoryMovements = pgTable('inventory_movements', {
   index('inventory_movements_reference_idx').on(table.referenceType, table.referenceId),
   unique('inventory_movements_reference_unique').on(table.referenceType, table.referenceId, table.productId, table.stockLocationId),
   uniqueIndex('inventory_movements_single_reversal_unique').on(table.reversesMovementId).where(sql`${table.reversesMovementId} is not null`),
+  uniqueIndex('inventory_movements_balance_version_unique').on(table.productId, table.stockLocationId, table.balanceVersion).where(sql`${table.balanceVersion} is not null`),
   foreignKey({ columns: [table.reversesMovementId], foreignColumns: [table.id], name: 'inventory_movements_reversal_fk' }),
   check('inventory_movements_costs_check', sql`${table.unitCostApplied} >= 0 and ${table.totalCostApplied} >= 0 and ${table.inventoryValueBefore} >= 0 and ${table.inventoryValueAfter} >= 0`),
   check('inventory_movements_balance_check', sql`${table.quantityAfter} >= 0`),
+  check('inventory_movements_version_check', sql`${table.balanceVersion} is null or ${table.balanceVersion} > 0`),
 ]);

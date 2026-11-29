@@ -1,12 +1,13 @@
 import 'server-only';
 import { randomUUID } from 'node:crypto';
-import { and, desc, eq, gt, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, isNull, sql, inArray } from 'drizzle-orm';
 import { dbQuery, dbTx } from '../db/client';
-import { purchases, purchaseLines, inventoryMovements, products, stockLocations, suppliers, organizations, workshops, sessions, users, userCredentials, memberships, payments, paymentAllocations } from '../db/schema';
+import { purchases, purchaseLines, inventoryMovements, products, stockLocations, suppliers, organizations, workshops, sessions, users, userCredentials, memberships, payments, paymentAllocations, auditLogs } from '../db/schema';
 import { requirePermission } from '../auth/authorization';
 import { hasPermission } from '../auth/permissions';
 import type { getSession } from '../auth/session';
 import { applyInventoryMovement } from '../inventory/engine';
+import { voidPaymentInTransaction } from '../payments/void';
 
 type Actor = NonNullable<Awaited<ReturnType<typeof getSession>>>;
 export type PaymentInput = { requestId: string; amount: string; method: 'cash' | 'yape' | 'plin' | 'bank_transfer'; paidOn: string; reference: string; notes: string };
@@ -23,13 +24,15 @@ function validDate(value: string) { if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || va
 const paidExpression = sql<string>`coalesce((select sum(${paymentAllocations.amount}) from ${paymentAllocations} join ${payments} on ${payments.id} = ${paymentAllocations.paymentId} where ${paymentAllocations.purchaseId} = ${purchases.id} and ${payments.organizationId} = ${purchases.organizationId} and ${payments.workshopId} = ${purchases.workshopId} and ${payments.direction} = 'outbound' and ${payments.status} = 'confirmed'), 0)::text`;
 function financial<T extends { total: string; paid: string }>(row: T) {
   const total = scaled(row.total, 2), paid = scaled(row.paid, 2), balance = total - paid;
-  return { ...row, balance: moneyFromCents(balance), financialStatus: balance <= 0n ? 'paid' as const : paid > 0n ? 'partial' as const : 'pending' as const };
+  return { ...row, balance: moneyFromCents(balance), financialStatus: total === 0n ? 'no_payment_required' as const : balance <= 0n ? 'paid' as const : paid > 0n ? 'partial' as const : 'pending' as const };
 }
+function todayInLima() { return new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Lima', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()); }
 function validatePayment(input: PaymentInput) {
   if (!input || typeof input !== 'object' || typeof input.requestId !== 'string' || !uuid.test(input.requestId) || typeof input.amount !== 'string' || !money.test(input.amount) || scaled(input.amount, 2) <= 0n || !['cash', 'yape', 'plin', 'bank_transfer'].includes(input.method) || typeof input.paidOn !== 'string' || !validDate(input.paidOn) || typeof input.reference !== 'string' || input.reference.length > 160 || typeof input.notes !== 'string' || input.notes.length > 2000) throw new Error('Comprueba los datos del pago.');
+  if (input.paidOn > todayInLima()) throw new Error('La fecha de pago no puede ser futura.');
 }
 type Tx = Parameters<Parameters<typeof dbTx.transaction>[0]>[0];
-async function lockActor(tx: Tx, actor: Actor) {
+async function lockActor(tx: Tx, actor: Actor, requireAdmin = false) {
   await tx.select({ id: organizations.id }).from(organizations).where(eq(organizations.id, actor.organizationId)).for('update');
   const [current] = await tx.select({ role: memberships.role }).from(sessions)
     .innerJoin(users, and(eq(users.id, sessions.userId), eq(users.isActive, true)))
@@ -38,7 +41,7 @@ async function lockActor(tx: Tx, actor: Actor) {
     .innerJoin(workshops, and(eq(workshops.id, sessions.workshopId), eq(workshops.organizationId, sessions.organizationId), eq(workshops.isActive, true)))
     .where(and(eq(sessions.id, actor.sessionId), eq(sessions.userId, actor.userId), eq(sessions.organizationId, actor.organizationId), eq(sessions.workshopId, actor.workshopId), isNull(sessions.revokedAt), gt(sessions.expiresAt, new Date())))
     .for('update', { of: sessions });
-  if (!current || !hasPermission(current.role, 'purchases:write')) throw new Error('Sin autorización.');
+  if (!current || !hasPermission(current.role, 'purchases:write') || (requireAdmin && current.role !== 'admin')) throw new Error('Sin autorización.');
   await tx.select({ id: workshops.id }).from(workshops).where(and(eq(workshops.id, actor.workshopId), eq(workshops.organizationId, actor.organizationId))).for('update');
 }
 async function insertPayment(tx: Tx, actor: Actor, purchaseId: string, input: PaymentInput) {
@@ -58,6 +61,20 @@ export async function payPurchaseForSession(actor: Actor, purchaseId: string, in
   if (typeof purchaseId !== 'string' || !uuid.test(purchaseId)) throw new Error('Compra recibida no encontrada.');
   validatePayment(input);
   return dbTx.transaction(async tx => { await lockActor(tx, actor); return insertPayment(tx, actor, purchaseId, input); });
+}
+
+export async function voidPurchasePayment(purchaseId: string, paymentId: string, reason: string) { return voidPurchasePaymentForSession(await requirePermission('settings:manage'), purchaseId, paymentId, reason); }
+export async function voidPurchasePaymentForSession(actor: Actor, purchaseId: string, paymentId: string, reason: string) {
+  if (typeof purchaseId !== 'string' || !uuid.test(purchaseId) || typeof paymentId !== 'string' || !uuid.test(paymentId)) throw new Error('Pago no encontrado.');
+  if (typeof reason !== 'string' || !reason.trim() || reason.trim().length > 2000) throw new Error('Indica un motivo de anulación de hasta 2000 caracteres.');
+  return dbTx.transaction(async tx => {
+    await lockActor(tx, actor, true);
+    const [purchase] = await tx.select({ id: purchases.id }).from(purchases).where(and(eq(purchases.id, purchaseId), eq(purchases.organizationId, actor.organizationId), eq(purchases.workshopId, actor.workshopId), eq(purchases.status, 'received'))).for('update');
+    if (!purchase) throw new Error('Compra recibida no encontrada.');
+    const allocations = await tx.select({ purchaseId: paymentAllocations.purchaseId }).from(paymentAllocations).innerJoin(payments, eq(payments.id, paymentAllocations.paymentId)).where(and(eq(payments.id, paymentId), eq(payments.organizationId, actor.organizationId), eq(payments.workshopId, actor.workshopId), eq(payments.direction, 'outbound')));
+    if (allocations.length !== 1 || allocations[0].purchaseId !== purchaseId) throw new Error('Pago no encontrado.');
+    await voidPaymentInTransaction(tx, actor, paymentId, reason);
+  });
 }
 
 export async function getPurchaseOptions() { return getPurchaseOptionsForSession(await requirePermission('purchases:read')); }
@@ -89,9 +106,13 @@ export async function getPurchaseForSession(actor: Actor, id: string) {
     .leftJoin(inventoryMovements, and(eq(inventoryMovements.id, purchaseLines.inventoryMovementId), eq(inventoryMovements.organizationId, actor.organizationId), eq(inventoryMovements.workshopId, actor.workshopId)))
     .leftJoin(stockLocations, and(eq(stockLocations.id, inventoryMovements.stockLocationId), eq(stockLocations.workshopId, actor.workshopId)))
     .where(and(eq(purchaseLines.purchaseId, id), eq(purchaseLines.organizationId, actor.organizationId), eq(purchaseLines.workshopId, actor.workshopId))).orderBy(purchaseLines.createdAt, purchaseLines.id);
-  const history = await dbQuery.select({ id: payments.id, amount: paymentAllocations.amount, method: payments.method, paidOn: sql<string>`to_char(${payments.paidAt} at time zone 'America/Lima', 'YYYY-MM-DD')`, reference: payments.externalReference, notes: payments.note }).from(paymentAllocations).innerJoin(payments, eq(payments.id, paymentAllocations.paymentId)).where(and(eq(paymentAllocations.purchaseId, id), eq(payments.organizationId, actor.organizationId), eq(payments.workshopId, actor.workshopId), eq(payments.direction, 'outbound'), eq(payments.status, 'confirmed'))).orderBy(desc(payments.paidAt), desc(payments.createdAt));
-  const paid = moneyFromCents(history.reduce((sum, entry) => sum + scaled(entry.amount, 2), 0n));
-  return { ...financial({ ...purchase, paid }), lines, history };
+  const history = await dbQuery.select({ id: payments.id, amount: paymentAllocations.amount, method: payments.method, status: payments.status, paidOn: sql<string>`to_char(${payments.paidAt} at time zone 'America/Lima', 'YYYY-MM-DD')`, reference: payments.externalReference, notes: payments.note, voidReason: sql<string | null>`${auditLogs.metadata}->>'reason'`, voidedAt: sql<string | null>`to_char(${auditLogs.createdAt} at time zone 'America/Lima', 'YYYY-MM-DD HH24:MI')`, voidedBy: users.fullName }).from(paymentAllocations).innerJoin(payments, eq(payments.id, paymentAllocations.paymentId))
+    .leftJoin(auditLogs, and(eq(auditLogs.entityId, payments.id), eq(auditLogs.entityType, 'payment'), eq(auditLogs.action, 'payment.voided'), eq(auditLogs.organizationId, actor.organizationId), eq(auditLogs.workshopId, actor.workshopId)))
+    .leftJoin(users, eq(users.id, auditLogs.actorUserId))
+    .where(and(eq(paymentAllocations.purchaseId, id), eq(payments.organizationId, actor.organizationId), eq(payments.workshopId, actor.workshopId), eq(payments.direction, 'outbound'), inArray(payments.status, ['confirmed', 'voided']))).orderBy(desc(payments.paidAt), desc(payments.createdAt));
+  const paid = moneyFromCents(history.reduce((sum, entry) => sum + (entry.status === 'confirmed' ? scaled(entry.amount, 2) : 0n), 0n));
+  return { ...financial({ ...purchase, paid }), lines, history, canVoid: actor.role === 'admin' };
+
 }
 
 export async function receivePurchase(input: PurchaseInput) { return receivePurchaseForSession(await requirePermission('purchases:write'), input); }
@@ -103,6 +124,7 @@ export async function receivePurchaseForSession(actor: Actor, input: PurchaseInp
     cents += (scaled(line.quantity, 3) * scaled(line.unitCost, 2) + 500n) / 1000n;
   }
   if (cents > 99_999_999_999_999n) throw new Error('El total excede el límite permitido.');
+  if (cents === 0n && input.payment) throw new Error('La compra sin importe no requiere pago.');
   const total = moneyFromCents(cents), code = `CO-${input.requestId.replace(/-/g, '').toUpperCase()}`;
   return dbTx.transaction(async tx => {
     await lockActor(tx, actor);

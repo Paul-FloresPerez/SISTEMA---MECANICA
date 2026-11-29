@@ -176,6 +176,8 @@ El directorio de proveedores se comparte entre los talleres de una misma organiz
 | `payments` | tenant, dirección (`inbound`/`outbound`), método, monto, fecha, referencia externa, estado (`pending`, `confirmed`, `voided`, `reversed`), nota, `idempotency_key` | Es el movimiento de dinero. `inbound` cobra ventas/reparaciones o recibe devolución de proveedor; `outbound` paga compras/gastos o reembolsa clientes. |
 | `payment_allocations` | `payment_id`, monto aplicado, exactamente un destino: reparación, venta, compra, compra directa, gasto de reparación o gasto operativo | `CHECK` de exactamente un destino. Permite pagos parciales y repartidos. La suma confirmada debe corresponder al pago; servicios transaccionales validan saldo, dirección y pertenencia al tenant. |
 | `payment_methods` | tenant, código, etiqueta, activo, referencia de cuenta | configura sólo efectivo, Yape, Plin y transferencia. El registro es manual: no hay POS, pasarela, API bancaria ni secreto de proveedor. |
+
+La anulación de un pago registrado incorrectamente conserva el pago y sus asignaciones, cambia su estado a `voided` y registra motivo, responsable y fecha en `audit_logs` (`payment.voided`) dentro de la misma transacción. El saldo considera únicamente asignaciones confirmadas. No representa una devolución real de dinero ni crea un ingreso; esa operación requiere un flujo separado. El servicio reutilizable exige que el módulo llamante valide al administrador y bloquee previamente los documentos afectados en el mismo orden que al registrar pagos.
 | `cash_movements` (fase posterior) | caja, tipo, monto, origen de pago/gasto, fecha | necesario si se gestiona arqueo de caja; no es requisito de la primera migración. |
 
 Las vistas de rentabilidad se derivan, no se editan:

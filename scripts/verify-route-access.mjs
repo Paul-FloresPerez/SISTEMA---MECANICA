@@ -24,6 +24,7 @@ try {
   await client.query('BEGIN');
   await client.query('INSERT INTO organizations(id,name) VALUES($1,$2)', [org, 'TEST ROUTE ACCESS']);
   await client.query('INSERT INTO workshops(id,organization_id,name) VALUES($1,$2,$3)', [workshop, org, 'TEST ROUTE ACCESS']);
+  await client.query("INSERT INTO suppliers(organization_id,name) VALUES($1,'TEST ROUTE SUPPLIER')", [org]);
   const product = (await client.query("INSERT INTO products(organization_id,workshop_id,sku,name,sale_price) VALUES($1,$2,$3,$4,$5) RETURNING id", [org, workshop, 'TEST-ROUTE-PRIVATE', 'TEST ROUTE PRODUCT', '98765.43'])).rows[0].id;
   const location = (await client.query("INSERT INTO stock_locations(workshop_id,name,is_default) VALUES($1,'Almacén principal',true) RETURNING id", [workshop])).rows[0].id;
   await client.query("INSERT INTO inventory_balances(organization_id,workshop_id,product_id,stock_location_id,quantity_on_hand,inventory_value,average_unit_cost) VALUES($1,$2,$3,$4,1,87654.32,87654.320000)", [org, workshop, product, location]);
@@ -61,9 +62,10 @@ try {
           assert.equal(body.includes('Registrar gasto'), false, `${role}: no ofrecer operaciones pendientes`);
           if (role !== 'admin') assert.equal(body.includes('Resultado estimado'), false, `${role}: rentabilidad en el resumen`);
         }
-        if (['/reparaciones', '/reparaciones/nueva', '/reparaciones/example', '/ventas', '/compras-gastos', '/reportes'].includes(path)) {
+        if (['/reparaciones', '/reparaciones/nueva', '/reparaciones/example', '/ventas', '/reportes'].includes(path)) {
           assert.ok(body.includes('Funcionalidad pendiente'), `${role} ${path}: módulo sin estado pendiente`);
         }
+        if (path === '/compras-gastos') assert.ok(body.includes('TEST ROUTE SUPPLIER'), `${role}: proveedor ausente`);
         if (path === '/inventario') {
           assert.ok(body.includes('TEST ROUTE PRODUCT'), `${role}: producto ausente`);
           assert.equal(body.includes('98765.43'), role !== 'mechanic', `${role}: precio de venta en respuesta`);
@@ -73,6 +75,7 @@ try {
         }
       } else {
         assert.ok(denied, `${role} debería ser redirigido desde ${path} (HTTP ${response.status})`);
+        if (path === '/compras-gastos') assert.equal(body.includes('TEST ROUTE SUPPLIER'), false, `${role}: datos de proveedor expuestos`);
       }
       for (const marker of ['ZR-LUB-1050', 'Aceite Sintético Racing 10W-50', 'Sofía Paredes', '3820', '1940']) {
         assert.equal(body.includes(marker), false, `${role} ${path}: dato simulado presente`);
@@ -85,6 +88,7 @@ try {
   throw error;
 } finally {
   if (created) {
+    await client.query('DELETE FROM suppliers WHERE organization_id=$1 AND name=$2', [org, 'TEST ROUTE SUPPLIER']);
     await client.query('DELETE FROM inventory_movements WHERE workshop_id=$1 AND organization_id=$2', [workshop, org]);
     await client.query('DELETE FROM inventory_balances WHERE workshop_id=$1 AND organization_id=$2', [workshop, org]);
     await client.query('DELETE FROM products WHERE workshop_id=$1 AND organization_id=$2 AND sku=$3', [workshop, org, 'TEST-ROUTE-PRIVATE']);

@@ -1,10 +1,11 @@
 import 'server-only';
 import { randomUUID } from 'node:crypto';
-import { and, desc, eq, gt, isNull, sql, inArray } from 'drizzle-orm';
+import { and, desc, eq, sql, inArray } from 'drizzle-orm';
 import { dbQuery, dbTx } from '../db/client';
-import { purchases, purchaseLines, inventoryMovements, products, stockLocations, suppliers, organizations, workshops, sessions, users, userCredentials, memberships, payments, paymentAllocations, auditLogs, purchaseReturns, purchaseReturnLines } from '../db/schema';
+import { purchases, purchaseLines, inventoryMovements, products, stockLocations, suppliers, users, payments, paymentAllocations, auditLogs, purchaseReturns, purchaseReturnLines } from '../db/schema';
 import { requirePermission } from '../auth/authorization';
 import { hasPermission } from '../auth/permissions';
+import { lockActor } from '../auth/transaction-authorization';
 import type { getSession } from '../auth/session';
 import { applyInventoryMovement, reversePurchaseReceipts } from '../inventory/engine';
 import { voidPaymentInTransaction } from '../payments/void';
@@ -37,18 +38,7 @@ function validatePayment(input: PaymentInput) {
   if (input.paidOn > todayInLima()) throw new Error('La fecha de pago no puede ser futura.');
 }
 type Tx = Parameters<Parameters<typeof dbTx.transaction>[0]>[0];
-async function lockActor(tx: Tx, actor: Actor, requireAdmin = false) {
-  await tx.select({ id: organizations.id }).from(organizations).where(eq(organizations.id, actor.organizationId)).for('update');
-  const [current] = await tx.select({ role: memberships.role }).from(sessions)
-    .innerJoin(users, and(eq(users.id, sessions.userId), eq(users.isActive, true)))
-    .innerJoin(userCredentials, and(eq(userCredentials.userId, users.id), eq(userCredentials.mustChangePassword, false)))
-    .innerJoin(memberships, and(eq(memberships.userId, sessions.userId), eq(memberships.organizationId, sessions.organizationId), eq(memberships.workshopId, sessions.workshopId), eq(memberships.isActive, true)))
-    .innerJoin(workshops, and(eq(workshops.id, sessions.workshopId), eq(workshops.organizationId, sessions.organizationId), eq(workshops.isActive, true)))
-    .where(and(eq(sessions.id, actor.sessionId), eq(sessions.userId, actor.userId), eq(sessions.organizationId, actor.organizationId), eq(sessions.workshopId, actor.workshopId), isNull(sessions.revokedAt), gt(sessions.expiresAt, new Date())))
-    .for('update', { of: sessions });
-  if (!current || !hasPermission(current.role, 'purchases:write') || (requireAdmin && current.role !== 'admin')) throw new Error('Sin autorización.');
-  await tx.select({ id: workshops.id }).from(workshops).where(and(eq(workshops.id, actor.workshopId), eq(workshops.organizationId, actor.organizationId))).for('update');
-}
+
 async function insertPayment(tx: Tx, actor: Actor, purchaseId: string, input: PaymentInput) {
   validatePayment(input);
   const [purchase] = await tx.select({ total: purchases.total, status: purchases.status }).from(purchases).where(and(eq(purchases.id, purchaseId), eq(purchases.organizationId, actor.organizationId), eq(purchases.workshopId, actor.workshopId))).for('update');

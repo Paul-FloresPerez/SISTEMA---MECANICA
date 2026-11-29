@@ -26,6 +26,7 @@ try {
   await client.query('INSERT INTO workshops(id,organization_id,name) VALUES($1,$2,$3)', [workshop, org, 'TEST ROUTE ACCESS']);
   await client.query("INSERT INTO suppliers(organization_id,name) VALUES($1,'TEST ROUTE SUPPLIER')", [org]);
   await client.query("INSERT INTO purchases(organization_id,workshop_id,code,purchased_on,status,subtotal,discount,total) VALUES($1,$2,'TEST-ROUTE-PURCHASE',current_date,'received',0,0,0)", [org,workshop]);
+  await client.query("INSERT INTO operating_expenses(organization_id,workshop_id,category,description,amount,incurred_on) VALUES($1,$2,'TEST CATEGORY','TEST ROUTE EXPENSE',1,current_date)", [org,workshop]);
   const product = (await client.query("INSERT INTO products(organization_id,workshop_id,sku,name,sale_price) VALUES($1,$2,$3,$4,$5) RETURNING id", [org, workshop, 'TEST-ROUTE-PRIVATE', 'TEST ROUTE PRODUCT', '98765.43'])).rows[0].id;
   const location = (await client.query("INSERT INTO stock_locations(workshop_id,name,is_default) VALUES($1,'Almacén principal',true) RETURNING id", [workshop])).rows[0].id;
   await client.query("INSERT INTO inventory_balances(organization_id,workshop_id,product_id,stock_location_id,quantity_on_hand,inventory_value,average_unit_cost) VALUES($1,$2,$3,$4,1,87654.32,87654.320000)", [org, workshop, product, location]);
@@ -66,7 +67,7 @@ try {
         if (['/reparaciones', '/reparaciones/nueva', '/reparaciones/example', '/ventas', '/reportes'].includes(path)) {
           assert.ok(body.includes('Funcionalidad pendiente'), `${role} ${path}: módulo sin estado pendiente`);
         }
-      if (path === '/compras-gastos') { assert.ok(body.includes('TEST ROUTE SUPPLIER'), `${role}: proveedor ausente`); assert.ok(body.includes('TEST-ROUTE-PURCHASE'), `${role}: compra ausente`); }
+      if (path === '/compras-gastos') { assert.ok(body.includes('TEST ROUTE SUPPLIER'), `${role}: proveedor ausente`); assert.ok(body.includes('TEST-ROUTE-PURCHASE'), `${role}: compra ausente`); assert.ok(body.includes('TEST ROUTE EXPENSE'), `${role}: gasto ausente`); }
         if (path === '/inventario') {
           assert.ok(body.includes('TEST ROUTE PRODUCT'), `${role}: producto ausente`);
           assert.equal(body.includes('98765.43'), role !== 'mechanic', `${role}: precio de venta en respuesta`);
@@ -76,7 +77,7 @@ try {
         }
       } else {
         assert.ok(denied, `${role} debería ser redirigido desde ${path} (HTTP ${response.status})`);
-      if (path === '/compras-gastos') { assert.equal(body.includes('TEST ROUTE SUPPLIER'), false, `${role}: datos de proveedor expuestos`); assert.equal(body.includes('TEST-ROUTE-PURCHASE'), false, `${role}: datos de compra expuestos`); }
+      if (path === '/compras-gastos') { assert.equal(body.includes('TEST ROUTE SUPPLIER'), false, `${role}: datos de proveedor expuestos`); assert.equal(body.includes('TEST-ROUTE-PURCHASE'), false, `${role}: datos de compra expuestos`); assert.equal(body.includes('TEST ROUTE EXPENSE'), false, `${role}: datos de gasto expuestos`); }
       }
       for (const marker of ['ZR-LUB-1050', 'Aceite Sintético Racing 10W-50', 'Sofía Paredes', '3820', '1940']) {
         assert.equal(body.includes(marker), false, `${role} ${path}: dato simulado presente`);
@@ -90,6 +91,7 @@ try {
 } finally {
   if (created) {
     await client.query('DELETE FROM purchases WHERE workshop_id=$1 AND organization_id=$2', [workshop, org]);
+    await client.query('DELETE FROM operating_expenses WHERE workshop_id=$1 AND organization_id=$2', [workshop, org]);
     await client.query('DELETE FROM suppliers WHERE organization_id=$1 AND name=$2', [org, 'TEST ROUTE SUPPLIER']);
     await client.query('DELETE FROM inventory_movements WHERE workshop_id=$1 AND organization_id=$2', [workshop, org]);
     await client.query('DELETE FROM inventory_balances WHERE workshop_id=$1 AND organization_id=$2', [workshop, org]);

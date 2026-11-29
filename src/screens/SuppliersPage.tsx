@@ -8,6 +8,8 @@ import { EmptyState } from '../components/common/EmptyState';
 import { saveSupplierAction, setSupplierActiveAction } from '@/app/(taller)/compras-gastos/supplier-actions';
 import { filterSuppliers, type SupplierView as Supplier } from '../suppliers/filter';
 import { PurchasesSection } from './PurchasesSection';
+import { ExpensesSection } from './ExpensesSection';
+import type { listExpensesForSession } from '../expenses/service';
 import type { getPurchaseOptionsForSession, listPurchasesForSession } from '../purchases/service';
 
 type Fields = { name: string; taxId: string; contactName: string; phone: string; email: string };
@@ -16,9 +18,9 @@ const field = 'w-full px-3 py-2 text-sm bg-slate-50 dark:bg-[#0F141C] border bor
 const secondary = 'px-3 py-2 text-xs font-semibold border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg disabled:opacity-50';
 const primary = 'inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-lg disabled:opacity-50';
 
-export function SuppliersPage({ suppliers, options, purchases }: { suppliers: Supplier[]; options: Awaited<ReturnType<typeof getPurchaseOptionsForSession>>; purchases: Awaited<ReturnType<typeof listPurchasesForSession>> }) {
+export function SuppliersPage({ suppliers, options, purchases, expenses }: { suppliers: Supplier[]; options: Awaited<ReturnType<typeof getPurchaseOptionsForSession>>; purchases: Awaited<ReturnType<typeof listPurchasesForSession>>; expenses: Awaited<ReturnType<typeof listExpensesForSession>> }) {
   const router = useRouter();
-  const [tab, setTab] = useState<'suppliers' | 'purchases'>('suppliers');
+  const [tab, setTab] = useState<'suppliers' | 'purchases' | 'expenses'>('suppliers');
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState('active');
   const [editing, setEditing] = useState<Supplier | null>(null);
@@ -49,12 +51,12 @@ export function SuppliersPage({ suppliers, options, purchases }: { suppliers: Su
   };
   return <div className="space-y-5">
     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-      <div role="tablist" aria-label="Secciones de compras y gastos" className="inline-flex items-center p-1 bg-white dark:bg-[#131822] border border-slate-200 dark:border-slate-800 rounded-lg self-start">
-        {([['suppliers', 'Proveedores'], ['purchases', 'Compras y gastos']] as const).map(([value, label]) => <button key={value} type="button" role="tab" aria-selected={tab === value} onClick={() => setTab(value)} className={`px-3.5 py-1.5 text-xs font-semibold rounded-md whitespace-nowrap ${tab === value ? 'bg-slate-900 text-white dark:bg-rose-600' : 'text-slate-600 dark:text-slate-300'}`}>{label}</button>)}
+      <div role="tablist" aria-label="Secciones de compras y gastos" className="inline-flex items-center p-1 bg-white dark:bg-[#131822] border border-slate-200 dark:border-slate-800 rounded-lg self-start max-w-full overflow-x-auto">
+        {([['suppliers', 'Proveedores'], ['purchases', 'Compras y gastos'], ['expenses', 'Gastos']] as const).map(([value, label]) => <button key={value} type="button" role="tab" aria-selected={tab === value} onClick={() => setTab(value)} className={`px-3.5 py-1.5 text-xs font-semibold rounded-md whitespace-nowrap ${tab === value ? 'bg-slate-900 text-white dark:bg-rose-600' : 'text-slate-600 dark:text-slate-300'}`}>{label}</button>)}
       </div>
       {tab === 'suppliers' && <button type="button" className={primary} onClick={() => openForm()}><Plus className="w-4 h-4" aria-hidden="true" />Nuevo proveedor</button>}
     </div>
-    {tab === 'purchases' ? <PurchasesSection suppliers={suppliers} options={options} purchases={purchases} /> : <>
+    {tab === 'purchases' ? <PurchasesSection suppliers={suppliers} options={options} purchases={purchases} /> : tab === 'expenses' ? <ExpensesSection expenses={expenses} /> : <>
       {notice && <p role="status" className="text-xs text-emerald-700 dark:text-emerald-400">{notice}</p>}
       <div className="flex flex-col md:flex-row md:items-center gap-3">
         <div className="relative flex-1 max-w-md"><label htmlFor="supplier-search" className="sr-only">Buscar proveedor</label><Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" /><input id="supplier-search" type="search" value={search} onChange={e => setSearch(e.target.value)} placeholder="Buscar por nombre, documento o contacto..." className={`${field} pl-9`} /></div>

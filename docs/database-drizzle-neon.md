@@ -167,6 +167,8 @@ La orden puede ingresar sólo con cliente, moto y problema; repuestos, gastos, d
 | `purchase_returns`, `purchase_return_lines` | compra original, proveedor, motivo, fecha; línea original, cantidad y costo histórico | devolución parcial al proveedor. La cantidad no supera lo recibido menos lo ya devuelto; genera salida de inventario y disminuye la cuenta por pagar o habilita reembolso. |
 | `operating_expenses` | tenant, categoría, beneficiario/proveedor, descripción, monto, fecha, centro de costo, estado, campos de anulación/reverso, notas | gastos generales: alquiler, nómina, servicios, herramientas. No se mezclan con compra de inventario ni costo de una reparación. |
 
+Los gastos operativos se registran una sola vez en `operating_expenses`. Sus pagos manuales son `payments` salientes asociados mediante `payment_allocations`; el importe pagado y el saldo se derivan de pagos confirmados y no representan gastos adicionales. El registro con pago inmediato y cada abono son transaccionales, revalidan al usuario y bloquean el gasto. Las anulaciones de gastos y de sus pagos quedan pendientes.
+
 El directorio de proveedores se comparte entre los talleres de una misma organización. Administradores y jefes de taller pueden consultarlo y gestionarlo; las escrituras revalidan la sesión. Los documentos se guardan sin espacios ni guiones y en mayúsculas, y se comparan normalizados dentro de la organización, incluso para proveedores inactivos. El registro de compras y gastos continúa pendiente.
 
 ### Cobros y rentabilidad

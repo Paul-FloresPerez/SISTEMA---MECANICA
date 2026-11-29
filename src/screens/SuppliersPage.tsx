@@ -2,11 +2,13 @@
 
 import React, { useMemo, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
-import { Plus, Search, Truck, Edit3, Receipt } from 'lucide-react';
+import { Plus, Search, Truck, Edit3 } from 'lucide-react';
 import { Modal } from '../components/common/Modal';
 import { EmptyState } from '../components/common/EmptyState';
 import { saveSupplierAction, setSupplierActiveAction } from '@/app/(taller)/compras-gastos/supplier-actions';
 import { filterSuppliers, type SupplierView as Supplier } from '../suppliers/filter';
+import { PurchasesSection } from './PurchasesSection';
+import type { getPurchaseOptionsForSession, listPurchasesForSession } from '../purchases/service';
 
 type Fields = { name: string; taxId: string; contactName: string; phone: string; email: string };
 const blank: Fields = { name: '', taxId: '', contactName: '', phone: '', email: '' };
@@ -14,7 +16,7 @@ const field = 'w-full px-3 py-2 text-sm bg-slate-50 dark:bg-[#0F141C] border bor
 const secondary = 'px-3 py-2 text-xs font-semibold border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg disabled:opacity-50';
 const primary = 'inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-lg disabled:opacity-50';
 
-export function SuppliersPage({ suppliers }: { suppliers: Supplier[] }) {
+export function SuppliersPage({ suppliers, options, purchases }: { suppliers: Supplier[]; options: Awaited<ReturnType<typeof getPurchaseOptionsForSession>>; purchases: Awaited<ReturnType<typeof listPurchasesForSession>> }) {
   const router = useRouter();
   const [tab, setTab] = useState<'suppliers' | 'purchases'>('suppliers');
   const [search, setSearch] = useState('');
@@ -52,7 +54,7 @@ export function SuppliersPage({ suppliers }: { suppliers: Supplier[] }) {
       </div>
       {tab === 'suppliers' && <button type="button" className={primary} onClick={() => openForm()}><Plus className="w-4 h-4" aria-hidden="true" />Nuevo proveedor</button>}
     </div>
-    {tab === 'purchases' ? <EmptyState icon={Receipt} title="Funcionalidad pendiente" description="El registro de compras, pagos y gastos estará disponible en una próxima etapa." /> : <>
+    {tab === 'purchases' ? <PurchasesSection suppliers={suppliers} options={options} purchases={purchases} /> : <>
       {notice && <p role="status" className="text-xs text-emerald-700 dark:text-emerald-400">{notice}</p>}
       <div className="flex flex-col md:flex-row md:items-center gap-3">
         <div className="relative flex-1 max-w-md"><label htmlFor="supplier-search" className="sr-only">Buscar proveedor</label><Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" /><input id="supplier-search" type="search" value={search} onChange={e => setSearch(e.target.value)} placeholder="Buscar por nombre, documento o contacto..." className={`${field} pl-9`} /></div>

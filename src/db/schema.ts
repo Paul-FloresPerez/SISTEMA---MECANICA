@@ -318,7 +318,7 @@ export const repairOrders = pgTable('repair_orders', {
   reportedProblem: text('reported_problem').notNull(),
   diagnosisNotes: text('diagnosis_notes'),
   mechanicName: varchar('mechanic_name', { length: 160 }),
-  mileageAtEntry: integer('mileage_at_entry').notNull().default(0),
+  mileageAtEntry: integer('mileage_at_entry'),
   quotedTotal: money('quoted_total'),
   estimatedDeliveryDate: date('estimated_delivery_date'),
   deliveredAt: timestamp('delivered_at', { withTimezone: true }),
@@ -337,7 +337,7 @@ export const repairOrders = pgTable('repair_orders', {
   index('repair_orders_workshop_status_created_idx').on(table.workshopId, table.status, table.createdAt),
   index('repair_orders_customer_id_idx').on(table.customerId),
   index('repair_orders_motorcycle_id_idx').on(table.motorcycleId),
-  check('repair_orders_mileage_check', sql`${table.mileageAtEntry} >= 0`),
+  check('repair_orders_mileage_check', sql`${table.mileageAtEntry} is null or ${table.mileageAtEntry} >= 0`),
   check('repair_orders_quote_check', sql`${table.quotedTotal} is null or ${table.quotedTotal} >= 0`),
 ]);
 

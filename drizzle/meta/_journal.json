@@ -64,6 +64,13 @@
       "when": 1796009028397,
       "tag": "0008_cold_red_hulk",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1796009763145,
+      "tag": "0009_faithful_sinister_six",
+      "breakpoints": true
     }
   ]
 }

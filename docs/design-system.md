@@ -23,3 +23,5 @@ La implementación existente es la referencia visual. En nuevas pantallas y camb
 Comprobar la pantalla y sus controles en escritorio y móvil, en claro y oscuro, incluyendo contenido real, vacío, carga, errores y confirmaciones cuando correspondan. Mantener etiquetas, foco de teclado, mensajes accesibles y controles utilizables en pantallas táctiles. Los módulos aún simulados deben identificarse como tales y no presentarse como datos persistentes.
 
 Los módulos operativos sin conexión muestran estados pendientes y no cargan datos financieros de demostración. El inventario permite consultar existencias, registrar su apertura individual o mediante plantilla y realizar ajustes manuales. Las compras para almacén y los gastos operativos registran sus pagos manuales; ventas sigue pendiente. Autorizar las consultas y operaciones en el servidor y enviar al navegador únicamente los datos permitidos para el rol; ocultar controles o rutas no protege los datos.
+
+La recepción de reparaciones usa tarjetas, campos y botones del módulo original; la lista y el detalle muestran solo información operativa mientras las funciones de precios, repuestos y cobros están pendientes.

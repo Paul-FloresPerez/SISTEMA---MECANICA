@@ -1,7 +1,7 @@
 'use server';
 import { revalidatePath } from 'next/cache';
 import { receiveDirectPurchase, type DirectPurchaseInput } from '@/src/purchases/service';
-import { createRepair, updateRepair, addRepairPart, type RepairInput, type RepairUpdate, type RepairPartInput } from '@/src/repairs/service';
+import { createRepair, updateRepair, addRepairPart, setRepairPrice, type RepairPriceInput, type RepairInput, type RepairUpdate, type RepairPartInput } from '@/src/repairs/service';
 export async function createRepairAction(input: RepairInput) {
   try { const order = await createRepair(input); revalidatePath('/reparaciones'); return {id:order.id,error:''}; }
   catch (error) { console.error('Error al recibir motocicleta.'); return {id:'',error:'No se pudo registrar la orden. Comprueba los datos, tus permisos y que la solicitud no se haya registrado antes.'}; }
@@ -28,4 +28,9 @@ export async function addRepairPartAction(input:RepairPartInput) {
 export async function receiveDirectPurchaseAction(input:DirectPurchaseInput) {
   try { const result=await receiveDirectPurchase(input); revalidatePath('/compras-gastos'); revalidatePath(`/reparaciones/${input.orderId}`); return {...result,error:''}; }
   catch(error) { const message=error instanceof Error ? error.message : ''; if(message.startsWith('La orden fue actualizada') || message==='La orden no admite compras directas.' || message==='Esta solicitud ya fue registrada.' || message==='La compra sin importe no requiere pago.') return {id:'',code:'',error:message}; return {id:'',code:'',error:'No se pudo registrar la compra. Comprueba los datos y tus permisos.'}; }
+}
+
+export async function setRepairPriceAction(input:RepairPriceInput) {
+  try { await setRepairPrice(input); revalidatePath('/reparaciones'); revalidatePath(`/reparaciones/${input.id}`); return {error:''}; }
+  catch(error) { const message=error instanceof Error ? error.message : ''; if(message.startsWith('La orden fue actualizada') || message==='La orden no admite cambios de precio.' || message==='El precio no ha cambiado.' || message==='Indica el motivo del cambio de precio.' || message==='Comprueba el importe y el motivo.') return {error:message}; return {error:'No se pudo guardar el precio. Comprueba los datos y tus permisos.'}; }
 }

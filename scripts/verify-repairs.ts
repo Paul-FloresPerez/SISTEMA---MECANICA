@@ -30,7 +30,7 @@ try {
  assert.equal(rows.rows.filter(x=>x.mileage_at_entry===null).length,2); assert.equal(rows.rows.filter(x=>x.mileage_at_entry===42).length,1);
  const history=await c.query("SELECT count(*)::int n FROM repair_status_history h JOIN repair_orders r ON r.id=h.repair_order_id WHERE r.workshop_id=$1 AND h.previous_status IS NULL AND h.next_status='received'",[workshop]); assert.equal(history.rows[0].n,3);
  await c.query("UPDATE customers SET full_name='Nombre editado' WHERE id=$1",[customer]); await c.query("UPDATE motorcycles SET model='Modelo editado' WHERE id=$1",[moto]);
- const listed=await listRepairsForSession(cashier); assert.equal(listed.length,3); assert.ok(listed.every(x=>x.customer==='Cliente original' && x.motorcycle==='Marca Modelo' && !('quotedTotal' in x)));
+ const listed=await listRepairsForSession(cashier); assert.equal(listed.length,3); assert.ok(listed.every(x=>x.customer==='Cliente original' && x.motorcycle==='Marca Modelo' && x.quotedTotal===null));
  assert.equal((await listRepairsForSession({...cashier,workshopId:otherWorkshop})).length,0);
  const update={id:base.requestId,revision:0,diagnosis:'Revisión inicial',mechanicId:admin.userId,estimatedDelivery:'2026-12-05',status:'in_progress',note:'Inicio directo'};
  await assert.rejects(updateRepairForSession(cashier,update));

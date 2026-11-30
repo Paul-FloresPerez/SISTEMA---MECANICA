@@ -1,5 +1,6 @@
 'use server';
 import { revalidatePath } from 'next/cache';
+import { receiveDirectPurchase, type DirectPurchaseInput } from '@/src/purchases/service';
 import { createRepair, updateRepair, addRepairPart, type RepairInput, type RepairUpdate, type RepairPartInput } from '@/src/repairs/service';
 export async function createRepairAction(input: RepairInput) {
   try { const order = await createRepair(input); revalidatePath('/reparaciones'); return {id:order.id,error:''}; }
@@ -22,4 +23,9 @@ export async function updateRepairAction(input: RepairUpdate) {
 export async function addRepairPartAction(input:RepairPartInput) {
   try { await addRepairPart(input); revalidatePath('/reparaciones'); revalidatePath(`/reparaciones/${input.orderId}`); revalidatePath('/inventario'); return {error:''}; }
   catch(error) { const message=error instanceof Error ? error.message : ''; if (message.startsWith('La orden fue actualizada') || message==='La orden no admite repuestos.' || message==='Esta solicitud ya fue registrada.' || message==='Las existencias son insuficientes para esta salida.') return {error:message}; return {error:'No se pudo registrar el repuesto. Verifica los datos, las existencias y tus permisos.'}; }
+}
+
+export async function receiveDirectPurchaseAction(input:DirectPurchaseInput) {
+  try { const result=await receiveDirectPurchase(input); revalidatePath('/compras-gastos'); revalidatePath(`/reparaciones/${input.orderId}`); return {...result,error:''}; }
+  catch(error) { const message=error instanceof Error ? error.message : ''; if(message.startsWith('La orden fue actualizada') || message==='La orden no admite compras directas.' || message==='Esta solicitud ya fue registrada.' || message==='La compra sin importe no requiere pago.') return {id:'',code:'',error:message}; return {id:'',code:'',error:'No se pudo registrar la compra. Comprueba los datos y tus permisos.'}; }
 }

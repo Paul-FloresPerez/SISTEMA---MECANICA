@@ -2,7 +2,7 @@ import 'server-only';
 import { randomUUID } from 'node:crypto';
 import { and, desc, eq, sql, inArray } from 'drizzle-orm';
 import { dbQuery, dbTx } from '../db/client';
-import { purchases, purchaseLines, inventoryMovements, products, stockLocations, suppliers, users, payments, paymentAllocations, auditLogs, purchaseReturns, purchaseReturnLines } from '../db/schema';
+import { purchases, purchaseLines, inventoryMovements, products, stockLocations, suppliers, users, payments, paymentAllocations, auditLogs, purchaseReturns, purchaseReturnLines, repairOrders, repairExpenses } from '../db/schema';
 import { requirePermission } from '../auth/authorization';
 import { hasPermission } from '../auth/permissions';
 import { lockActor } from '../auth/transaction-authorization';
@@ -111,6 +111,8 @@ export async function voidPurchaseForSession(actor: Actor, purchaseId: string, r
     await lockActor(tx, actor, 'purchases:write', true);
     const [purchase] = await tx.select({ id: purchases.id, status: purchases.status }).from(purchases).where(and(eq(purchases.id, purchaseId), eq(purchases.organizationId, actor.organizationId), eq(purchases.workshopId, actor.workshopId))).for('update');
     if (!purchase || purchase.status !== 'received') throw new Error('Compra recibida no encontrada o ya anulada.');
+    const [direct] = await tx.select({id:purchaseLines.id}).from(purchaseLines).where(and(eq(purchaseLines.purchaseId,purchaseId),eq(purchaseLines.workshopId,actor.workshopId),eq(purchaseLines.destination,'repair_direct'))).limit(1);
+    if (direct) throw new Error('No se puede anular una compra directa para reparación.');
     const [payment] = await tx.select({ id: payments.id }).from(paymentAllocations).innerJoin(payments, eq(payments.id, paymentAllocations.paymentId)).where(and(eq(paymentAllocations.purchaseId, purchaseId), eq(payments.organizationId, actor.organizationId), eq(payments.workshopId, actor.workshopId), eq(payments.status, 'confirmed'))).limit(1);
     if (payment) throw new Error('No se puede anular: la compra tiene pagos o reembolsos confirmados.');
     const [priorReturn] = await tx.select({ id: purchaseReturns.id }).from(purchaseReturns).where(and(eq(purchaseReturns.purchaseId, purchaseId), eq(purchaseReturns.organizationId, actor.organizationId), eq(purchaseReturns.workshopId, actor.workshopId))).limit(1);
@@ -137,6 +139,8 @@ export async function returnPurchaseForSession(actor: Actor, purchaseId: string,
     await lockActor(tx, actor, 'purchases:write', true);
     const [purchase] = await tx.select({ id: purchases.id }).from(purchases).where(and(eq(purchases.id, purchaseId), eq(purchases.organizationId, actor.organizationId), eq(purchases.workshopId, actor.workshopId), eq(purchases.status, 'received'))).for('update');
     if (!purchase) throw new Error('Compra recibida no encontrada.');
+    const [direct] = await tx.select({id:purchaseLines.id}).from(purchaseLines).where(and(eq(purchaseLines.purchaseId,purchaseId),eq(purchaseLines.workshopId,actor.workshopId),eq(purchaseLines.destination,'repair_direct'))).limit(1);
+    if (direct) throw new Error('No se puede devolver una compra directa para reparación.');
     const [previous] = await tx.select({ id: purchaseReturns.id }).from(purchaseReturns).where(eq(purchaseReturns.id, input.requestId));
     if (previous) throw new Error('Esta solicitud de devolución ya fue registrada. Revisa el historial.');
     const code = `DEV-${input.requestId.replace(/-/g, '').toUpperCase()}`;
@@ -184,9 +188,11 @@ export async function getPurchaseForSession(actor: Actor, id: string) {
     .leftJoin(suppliers, and(eq(purchases.supplierId, suppliers.id), eq(suppliers.organizationId, actor.organizationId)))
     .where(and(eq(purchases.id, id), eq(purchases.organizationId, actor.organizationId), eq(purchases.workshopId, actor.workshopId))).limit(1);
   if (!purchase) throw new Error('Compra no encontrada.');
-  const lines = await dbQuery.select({ id: purchaseLines.id, name: purchaseLines.description, quantity: purchaseLines.quantity, unitCost: purchaseLines.unitCost, total: inventoryMovements.totalCostApplied, returned: sql<string>`coalesce((select sum(${purchaseReturnLines.quantity}) from ${purchaseReturnLines} join ${purchaseReturns} on ${purchaseReturns.id} = ${purchaseReturnLines.purchaseReturnId} where ${purchaseReturnLines.purchaseLineId} = ${purchaseLines.id} and ${purchaseReturns.status} = 'completed' and ${purchaseReturns.organizationId} = ${purchaseLines.organizationId} and ${purchaseReturns.workshopId} = ${purchaseLines.workshopId}), 0)::text`, location: stockLocations.name }).from(purchaseLines)
+  const lines = await dbQuery.select({ id: purchaseLines.id, name: purchaseLines.description, quantity: purchaseLines.quantity, unitCost: purchaseLines.unitCost, destination: purchaseLines.destination, repairCode: repairOrders.code, total: sql<string | null>`coalesce(${inventoryMovements.totalCostApplied}, ${repairExpenses.amount})`, returned: sql<string>`coalesce((select sum(${purchaseReturnLines.quantity}) from ${purchaseReturnLines} join ${purchaseReturns} on ${purchaseReturns.id} = ${purchaseReturnLines.purchaseReturnId} where ${purchaseReturnLines.purchaseLineId} = ${purchaseLines.id} and ${purchaseReturns.status} = 'completed' and ${purchaseReturns.organizationId} = ${purchaseLines.organizationId} and ${purchaseReturns.workshopId} = ${purchaseLines.workshopId}), 0)::text`, location: stockLocations.name }).from(purchaseLines)
     .leftJoin(inventoryMovements, and(eq(inventoryMovements.id, purchaseLines.inventoryMovementId), eq(inventoryMovements.organizationId, actor.organizationId), eq(inventoryMovements.workshopId, actor.workshopId)))
     .leftJoin(stockLocations, and(eq(stockLocations.id, inventoryMovements.stockLocationId), eq(stockLocations.workshopId, actor.workshopId)))
+    .leftJoin(repairOrders, and(eq(repairOrders.id,purchaseLines.repairOrderId),eq(repairOrders.workshopId,actor.workshopId)))
+    .leftJoin(repairExpenses, and(eq(repairExpenses.purchaseLineId,purchaseLines.id),eq(repairExpenses.workshopId,actor.workshopId),eq(repairExpenses.repairOrderId,purchaseLines.repairOrderId)))
     .where(and(eq(purchaseLines.purchaseId, id), eq(purchaseLines.organizationId, actor.organizationId), eq(purchaseLines.workshopId, actor.workshopId))).orderBy(purchaseLines.createdAt, purchaseLines.id);
   const history = await dbQuery.select({ id: payments.id, amount: paymentAllocations.amount, method: payments.method, direction: payments.direction, status: payments.status, paidOn: sql<string>`to_char(${payments.paidAt} at time zone 'America/Lima', 'YYYY-MM-DD')`, reference: payments.externalReference, notes: payments.note, voidReason: sql<string | null>`${auditLogs.metadata}->>'reason'`, voidedAt: sql<string | null>`to_char(${auditLogs.createdAt} at time zone 'America/Lima', 'YYYY-MM-DD HH24:MI')`, voidedBy: users.fullName }).from(paymentAllocations).innerJoin(payments, eq(payments.id, paymentAllocations.paymentId))
     .leftJoin(auditLogs, and(eq(auditLogs.entityId, payments.id), eq(auditLogs.entityType, 'payment'), eq(auditLogs.action, 'payment.voided'), eq(auditLogs.organizationId, actor.organizationId), eq(auditLogs.workshopId, actor.workshopId)))
@@ -197,7 +203,7 @@ export async function getPurchaseForSession(actor: Actor, id: string) {
   const paid = moneyFromCents(history.reduce((sum, entry) => sum + (entry.status === 'confirmed' && entry.direction === 'outbound' ? scaled(entry.amount, 2) : 0n), 0n));
   const refunded = moneyFromCents(history.reduce((sum, entry) => sum + (entry.status === 'confirmed' && entry.direction === 'inbound' ? scaled(entry.amount, 2) : 0n), 0n));
   const [voidActor] = purchase.voidedBy ? await dbQuery.select({ name: users.fullName }).from(users).where(eq(users.id, purchase.voidedBy)).limit(1) : [];
-  return { ...financial({ ...purchase, paid, refunded, credit }), voidedByName: voidActor?.name ?? null, lines, returns, history, canVoid: actor.role === 'admin' };
+  return { ...financial({ ...purchase, paid, refunded, credit }), voidedByName: voidActor?.name ?? null, lines, returns, history, hasDirect: lines.some(line => line.destination === 'repair_direct'), canVoid: actor.role === 'admin' };
 
 }
 
@@ -231,5 +237,33 @@ export async function receivePurchaseForSession(actor: Actor, input: PurchaseInp
     }
     if (input.payment) await insertPayment(tx, actor, purchase.id, { ...input.payment, amount: total });
     return purchase;
+  });
+}
+
+export type DirectPurchaseInput = { requestId:string; orderId:string; revision:number; supplierId:string; description:string; quantity:string; unitCost:string; purchasedOn:string; notes:string; payment?:Omit<PaymentInput,'amount'> | null };
+export async function receiveDirectPurchase(input:DirectPurchaseInput) { return receiveDirectPurchaseForSession(await requirePermission('purchases:write'),input); }
+export async function receiveDirectPurchaseForSession(actor:Actor,input:DirectPurchaseInput) {
+  if (!input || typeof input !== 'object' || !['requestId','orderId','supplierId','description','quantity','unitCost','purchasedOn','notes'].every(k=>typeof input[k as keyof DirectPurchaseInput]==='string') || !uuid.test(input.requestId) || !uuid.test(input.orderId) || !Number.isSafeInteger(input.revision) || input.revision<0 || (input.supplierId && !uuid.test(input.supplierId)) || !input.description.trim() || input.description.trim().length>200 || input.notes.length>2000 || !quantity.test(input.quantity) || !/[1-9]/.test(input.quantity) || !money.test(input.unitCost) || !validDate(input.purchasedOn)) throw new Error('Comprueba los datos de la compra.');
+  const cents=(scaled(input.quantity,3)*scaled(input.unitCost,2)+500n)/1000n;
+  if(cents>99_999_999_999_999n) throw new Error('El total excede el límite permitido.');
+  if(cents===0n && input.payment) throw new Error('La compra sin importe no requiere pago.');
+  const total=moneyFromCents(cents),code=`CO-${input.requestId.replace(/-/g,'').toUpperCase()}`;
+  return dbTx.transaction(async tx=>{
+    await lockActor(tx,actor,'purchases:write');
+    const [order]=await tx.select({id:repairOrders.id,status:repairOrders.status,revision:repairOrders.revision}).from(repairOrders).where(and(eq(repairOrders.id,input.orderId),eq(repairOrders.organizationId,actor.organizationId),eq(repairOrders.workshopId,actor.workshopId))).for('update');
+    if(!order) throw new Error('Orden no encontrada.');
+    if(order.revision!==input.revision) throw new Error('La orden fue actualizada por otra persona. Actualiza la página.');
+    if(!['received','diagnosis','in_progress','waiting_parts'].includes(order.status)) throw new Error('La orden no admite compras directas.');
+    const [existing]=await tx.select({id:purchases.id}).from(purchases).where(eq(purchases.id,input.requestId)).limit(1);
+    if(existing) throw new Error('Esta solicitud ya fue registrada.');
+    if(input.supplierId){const [supplier]=await tx.select({id:suppliers.id}).from(suppliers).where(and(eq(suppliers.id,input.supplierId),eq(suppliers.organizationId,actor.organizationId),eq(suppliers.isActive,true))).limit(1);if(!supplier)throw new Error('Proveedor activo no encontrado.');}
+    await tx.insert(purchases).values({id:input.requestId,organizationId:actor.organizationId,workshopId:actor.workshopId,supplierId:input.supplierId||null,code,status:'received',purchasedOn:input.purchasedOn,receivedAt:new Date(),subtotal:total,discount:'0',total,notes:input.notes.trim()||null,createdBy:actor.userId});
+    const lineId=randomUUID();
+    await tx.insert(purchaseLines).values({id:lineId,organizationId:actor.organizationId,workshopId:actor.workshopId,purchaseId:input.requestId,repairOrderId:order.id,destination:'repair_direct',description:input.description.trim(),quantity:input.quantity,unitCost:input.unitCost});
+    await tx.insert(repairExpenses).values({organizationId:actor.organizationId,workshopId:actor.workshopId,repairOrderId:order.id,purchaseLineId:lineId,description:input.description.trim(),category:'Repuesto de compra directa',amount:total,incurredOn:input.purchasedOn});
+    if(input.payment) await insertPayment(tx,actor,input.requestId,{...input.payment,amount:total});
+    await tx.update(repairOrders).set({revision:order.revision+1,updatedAt:new Date()}).where(eq(repairOrders.id,order.id));
+    await tx.insert(auditLogs).values({organizationId:actor.organizationId,workshopId:actor.workshopId,actorUserId:actor.userId,action:'repair.direct_purchase',entityType:'repair_order',entityId:order.id,metadata:{purchaseId:input.requestId,lineId}});
+    return {id:input.requestId,code};
   });
 }

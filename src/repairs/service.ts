@@ -1,7 +1,7 @@
 import 'server-only';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { dbQuery, dbTx } from '../db/client';
-import { customers, motorcycles, repairOrders, repairStatusHistory, documentSequences, memberships, users, auditLogs, repairLines, inventoryBalances, inventoryMovements, products, stockLocations } from '../db/schema';
+import { customers, motorcycles, repairOrders, repairStatusHistory, documentSequences, memberships, users, auditLogs, repairLines, inventoryBalances, inventoryMovements, products, stockLocations, purchaseLines, purchases, repairExpenses } from '../db/schema';
 import { requirePermission } from '../auth/authorization';
 import { hasPermission } from '../auth/permissions';
 import { lockActor } from '../auth/transaction-authorization';
@@ -29,7 +29,8 @@ export async function getRepair(id: string) {
   if (!order) return null;
   const history = await dbQuery.select({id:repairStatusHistory.id, previousStatus:repairStatusHistory.previousStatus, nextStatus:repairStatusHistory.nextStatus, note:repairStatusHistory.note, createdAt:repairStatusHistory.createdAt, actor:users.fullName}).from(repairStatusHistory).leftJoin(users,eq(users.id,repairStatusHistory.changedBy)).where(eq(repairStatusHistory.repairOrderId,order.id)).orderBy(desc(repairStatusHistory.createdAt),desc(repairStatusHistory.id));
   const parts = await listRepairPartsForSession(actor, order.id);
-  return { ...order, history, parts };
+  const directParts = await listDirectRepairPartsForSession(actor,order.id);
+  return { ...order, history, parts, directParts };
 }
 export async function repairMechanics() {
   const actor = await requirePermission('repairs:write');
@@ -136,4 +137,11 @@ export async function addRepairPartForSession(actor:Actor,input:RepairPartInput)
     await tx.insert(auditLogs).values({organizationId:actor.organizationId,workshopId:actor.workshopId,actorUserId:actor.userId,action:'repair.part_added',entityType:'repair_order',entityId:order.id,metadata:{lineId:input.requestId,source:input.source}});
     return {id:input.requestId};
   });
+}
+
+export async function listDirectRepairPartsForSession(actor:Actor,orderId:string) {
+  if(actor.mustChangePassword || !hasPermission(actor.role,'repairs:read') || !uuid.test(orderId)) throw new Error('Sin autorización.');
+  const base={id:purchaseLines.id,name:purchaseLines.description,quantity:purchaseLines.quantity,purchasedOn:purchases.purchasedOn};
+  const scope=and(eq(purchaseLines.repairOrderId,orderId),eq(purchaseLines.organizationId,actor.organizationId),eq(purchaseLines.workshopId,actor.workshopId),eq(purchaseLines.destination,'repair_direct'));
+  return dbQuery.select(actor.role==='admin'||actor.role==='workshop_manager' ? {...base,unitCost:purchaseLines.unitCost,totalCost:repairExpenses.amount} : base).from(purchaseLines).innerJoin(purchases,and(eq(purchases.id,purchaseLines.purchaseId),eq(purchases.organizationId,actor.organizationId),eq(purchases.workshopId,actor.workshopId),eq(purchases.status,'received'))).innerJoin(repairExpenses,and(eq(repairExpenses.purchaseLineId,purchaseLines.id),eq(repairExpenses.repairOrderId,purchaseLines.repairOrderId),eq(repairExpenses.organizationId,actor.organizationId),eq(repairExpenses.workshopId,actor.workshopId))).where(scope).orderBy(desc(purchaseLines.createdAt));
 }

@@ -71,6 +71,13 @@
       "when": 1796009763145,
       "tag": "0009_faithful_sinister_six",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1796074223668,
+      "tag": "0010_legal_gunslinger",
+      "breakpoints": true
     }
   ]
 }

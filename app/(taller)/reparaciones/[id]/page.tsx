@@ -1,5 +1,14 @@
 import { notFound } from 'next/navigation';
 import { requireRoute } from '@/src/auth/route-authorization';
-import { getRepair } from '@/src/repairs/service';
-import { RepairDetail } from '@/src/screens/RealRepairs';
-export default async function Page({params}:{params:Promise<{id:string}>}) { await requireRoute('/reparaciones/example'); const {id}=await params; const order=await getRepair(id); if(!order) notFound(); return <RepairDetail order={order}/>; }
+import { hasPermission } from '@/src/auth/permissions';
+import { getRepair, repairMechanics } from '@/src/repairs/service';
+import { RepairTracking } from '@/src/screens/RepairTracking';
+export default async function Page({params}:{params:Promise<{id:string}>}) {
+  const actor = await requireRoute('/reparaciones/example');
+  const {id} = await params;
+  const order = await getRepair(id);
+  if (!order) notFound();
+  const canWrite = hasPermission(actor.role,'repairs:write');
+  const mechanics = canWrite ? await repairMechanics() : [];
+  return <RepairTracking order={order} canWrite={canWrite} mechanics={mechanics}/>;
+}

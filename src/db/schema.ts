@@ -327,6 +327,7 @@ export const repairOrders = pgTable('repair_orders', {
   cancellationReason: text('cancellation_reason'),
   createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
   createdAt: createdAt(),
+  revision: integer('revision').notNull().default(0),
   updatedAt: updatedAt(),
 }, (table) => [
   unique('repair_orders_organization_id_id_unique').on(table.organizationId, table.id),

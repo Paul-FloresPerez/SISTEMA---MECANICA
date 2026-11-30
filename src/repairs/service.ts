@@ -1,11 +1,12 @@
 import 'server-only';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { dbQuery, dbTx } from '../db/client';
-import { customers, motorcycles, repairOrders, repairStatusHistory, documentSequences, memberships, users } from '../db/schema';
+import { customers, motorcycles, repairOrders, repairStatusHistory, documentSequences, memberships, users, auditLogs } from '../db/schema';
 import { requirePermission } from '../auth/authorization';
 import { hasPermission } from '../auth/permissions';
 import { lockActor } from '../auth/transaction-authorization';
 import type { getSession } from '../auth/session';
+import { allowedTransitions, repairStatuses, type OperationalStatus } from './policy';
 
 type Actor = NonNullable<Awaited<ReturnType<typeof getSession>>>;
 export type RepairInput = { requestId: string; customerId: string; motorcycleId: string; problem: string; mileage: string; mechanicId: string; estimatedDelivery: string };
@@ -23,14 +24,21 @@ export async function listRepairsForSession(actor: Actor) {
 export async function getRepair(id: string) {
   const actor = await requirePermission('repairs:read');
   if (!uuid.test(id)) return null;
-  return (await dbQuery.select({ id: repairOrders.id, code: repairOrders.code, customer: repairOrders.customerNameSnapshot, motorcycle: repairOrders.motorcycleSnapshot, plate: repairOrders.plateSnapshot, problem: repairOrders.reportedProblem, status: repairOrders.status, createdAt: repairOrders.createdAt, estimatedDelivery: repairOrders.estimatedDeliveryDate, mechanic: repairOrders.mechanicName, mileage: repairOrders.mileageAtEntry }).from(repairOrders).where(and(eq(repairOrders.id,id),eq(repairOrders.organizationId,actor.organizationId),eq(repairOrders.workshopId,actor.workshopId))).limit(1))[0] ?? null;
+  const [order] = await dbQuery.select({ id: repairOrders.id, code: repairOrders.code, customer: repairOrders.customerNameSnapshot, motorcycle: repairOrders.motorcycleSnapshot, plate: repairOrders.plateSnapshot, problem: repairOrders.reportedProblem, status: repairOrders.status, createdAt: repairOrders.createdAt, estimatedDelivery: repairOrders.estimatedDeliveryDate, mechanic: repairOrders.mechanicName, mileage: repairOrders.mileageAtEntry, diagnosis: repairOrders.diagnosisNotes, revision: repairOrders.revision }).from(repairOrders).where(and(eq(repairOrders.id,id),eq(repairOrders.organizationId,actor.organizationId),eq(repairOrders.workshopId,actor.workshopId))).limit(1);
+  if (!order) return null;
+  const history = await dbQuery.select({id:repairStatusHistory.id, previousStatus:repairStatusHistory.previousStatus, nextStatus:repairStatusHistory.nextStatus, note:repairStatusHistory.note, createdAt:repairStatusHistory.createdAt, actor:users.fullName}).from(repairStatusHistory).leftJoin(users,eq(users.id,repairStatusHistory.changedBy)).where(eq(repairStatusHistory.repairOrderId,order.id)).orderBy(desc(repairStatusHistory.createdAt),desc(repairStatusHistory.id));
+  return { ...order, history };
+}
+export async function repairMechanics() {
+  const actor = await requirePermission('repairs:write');
+  return dbQuery.select({id:users.id,name:users.fullName}).from(memberships).innerJoin(users,and(eq(users.id,memberships.userId),eq(users.isActive,true))).where(and(eq(memberships.organizationId,actor.organizationId),eq(memberships.workshopId,actor.workshopId),eq(memberships.isActive,true),inArray(memberships.role,['admin','mechanic','workshop_manager']))).orderBy(users.fullName);
 }
 export async function repairOptions() {
   const actor = await requirePermission('repairs:write');
   const [clientRows, motoRows, mechanicRows] = await Promise.all([
     dbQuery.select({id:customers.id,name:customers.fullName}).from(customers).where(and(eq(customers.organizationId,actor.organizationId),eq(customers.workshopId,actor.workshopId),eq(customers.isActive,true))).orderBy(customers.fullName),
     dbQuery.select({id:motorcycles.id,customerId:motorcycles.customerId,brand:motorcycles.brand,model:motorcycles.model,plate:motorcycles.plate}).from(motorcycles).innerJoin(customers,and(eq(customers.id,motorcycles.customerId),eq(customers.isActive,true))).where(and(eq(motorcycles.organizationId,actor.organizationId),eq(motorcycles.workshopId,actor.workshopId))).orderBy(motorcycles.brand,motorcycles.model),
-    dbQuery.select({id:users.id,name:users.fullName}).from(memberships).innerJoin(users,and(eq(users.id,memberships.userId),eq(users.isActive,true))).where(and(eq(memberships.organizationId,actor.organizationId),eq(memberships.workshopId,actor.workshopId),eq(memberships.isActive,true),inArray(memberships.role,['mechanic','workshop_manager']))).orderBy(users.fullName)
+    dbQuery.select({id:users.id,name:users.fullName}).from(memberships).innerJoin(users,and(eq(users.id,memberships.userId),eq(users.isActive,true))).where(and(eq(memberships.organizationId,actor.organizationId),eq(memberships.workshopId,actor.workshopId),eq(memberships.isActive,true),inArray(memberships.role,['admin','mechanic','workshop_manager']))).orderBy(users.fullName)
   ]);
   return {customers:clientRows,motorcycles:motoRows,mechanics:mechanicRows};
 }
@@ -45,7 +53,7 @@ export async function createRepairForSession(actor: Actor, input: RepairInput) {
     if (!vehicle) throw new Error('Cliente o motocicleta no válidos.');
     let mechanic: string | null = null;
     if (input.mechanicId) {
-      const [member] = await tx.select({name:users.fullName}).from(memberships).innerJoin(users,and(eq(users.id,memberships.userId),eq(users.isActive,true))).where(and(eq(memberships.userId,input.mechanicId),eq(memberships.organizationId,actor.organizationId),eq(memberships.workshopId,actor.workshopId),eq(memberships.isActive,true),inArray(memberships.role,['mechanic','workshop_manager']))).limit(1);
+      const [member] = await tx.select({name:users.fullName}).from(memberships).innerJoin(users,and(eq(users.id,memberships.userId),eq(users.isActive,true))).where(and(eq(memberships.userId,input.mechanicId),eq(memberships.organizationId,actor.organizationId),eq(memberships.workshopId,actor.workshopId),eq(memberships.isActive,true),inArray(memberships.role,['admin','mechanic','workshop_manager']))).limit(1);
       if (!member) throw new Error('Mecánico no válido.'); mechanic = member.name;
     }
     const year = Number(new Intl.DateTimeFormat('en-US',{timeZone:'America/Lima',year:'numeric'}).format(new Date()));
@@ -55,5 +63,35 @@ export async function createRepairForSession(actor: Actor, input: RepairInput) {
     await tx.insert(repairOrders).values({id:input.requestId,organizationId:actor.organizationId,workshopId:actor.workshopId,customerId:input.customerId,motorcycleId:input.motorcycleId,code,status:'received',customerNameSnapshot:vehicle.customer,motorcycleSnapshot:motorcycle,plateSnapshot:vehicle.plate,reportedProblem:input.problem.trim(),mileageAtEntry:input.mileage ? Number(input.mileage) : null,mechanicName:mechanic,estimatedDeliveryDate:input.estimatedDelivery || null,quotedTotal:null,createdBy:actor.userId});
     await tx.insert(repairStatusHistory).values({repairOrderId:input.requestId,nextStatus:'received',changedBy:actor.userId});
     return {id:input.requestId,code};
+  });
+}
+
+export type RepairUpdate = { id: string; revision: number; diagnosis: string; mechanicId: string; estimatedDelivery: string; status: string; note: string };
+export async function updateRepair(input: RepairUpdate) { return updateRepairForSession(await requirePermission('repairs:write'), input); }
+export async function updateRepairForSession(actor: Actor, input: RepairUpdate) {
+  if (!input || typeof input !== 'object' || typeof input.id !== 'string' || !uuid.test(input.id) || !Number.isSafeInteger(input.revision) || input.revision < 0 || !['diagnosis','mechanicId','estimatedDelivery','status','note'].every(k => typeof input[k as keyof RepairUpdate] === 'string')) throw new Error('Datos inválidos.');
+  if (input.diagnosis.trim().length > 4000 || input.note.trim().length > 2000 || (input.mechanicId !== 'keep' && input.mechanicId !== '' && !uuid.test(input.mechanicId)) || (input.estimatedDelivery && !validDate(input.estimatedDelivery)) || !repairStatuses.includes(input.status as OperationalStatus)) throw new Error('Comprueba los datos del seguimiento.');
+  return dbTx.transaction(async tx => {
+    await lockActor(tx, actor, 'repairs:write');
+    const [order] = await tx.select({id:repairOrders.id,status:repairOrders.status,revision:repairOrders.revision,diagnosis:repairOrders.diagnosisNotes,mechanic:repairOrders.mechanicName,estimatedDelivery:repairOrders.estimatedDeliveryDate}).from(repairOrders).where(and(eq(repairOrders.id,input.id),eq(repairOrders.organizationId,actor.organizationId),eq(repairOrders.workshopId,actor.workshopId))).for('update');
+    if (!order) throw new Error('Orden no encontrada.');
+    if (order.revision !== input.revision) throw new Error('La orden fue actualizada por otra persona. Actualiza la página y vuelve a intentarlo.');
+    if (!repairStatuses.includes(order.status as OperationalStatus)) throw new Error('La orden no admite modificaciones.');
+    const changingStatus = input.status !== order.status;
+    if (changingStatus && !allowedTransitions(order.status).includes(input.status as OperationalStatus)) throw new Error('Transición de estado no permitida.');
+    if (order.status === 'ready' && input.status === 'in_progress' && !input.note.trim()) throw new Error('Indica el motivo para regresar a En proceso.');
+    let mechanic = input.mechanicId === 'keep' ? order.mechanic : null;
+    if (input.mechanicId && input.mechanicId !== 'keep') {
+      const [member] = await tx.select({name:users.fullName}).from(memberships).innerJoin(users,and(eq(users.id,memberships.userId),eq(users.isActive,true))).where(and(eq(memberships.userId,input.mechanicId),eq(memberships.organizationId,actor.organizationId),eq(memberships.workshopId,actor.workshopId),eq(memberships.isActive,true),inArray(memberships.role,['admin','mechanic','workshop_manager']))).limit(1);
+      if (!member) throw new Error('Mecánico no válido.');
+      mechanic = member.name;
+    }
+    const diagnosis = input.diagnosis.trim() || null, estimatedDelivery = input.estimatedDelivery || null, note = input.note.trim() || null;
+    const changed = changingStatus || diagnosis !== order.diagnosis || mechanic !== order.mechanic || estimatedDelivery !== order.estimatedDelivery;
+    if (!changed && !note) throw new Error('No hay cambios para guardar.');
+    await tx.update(repairOrders).set({status:input.status as OperationalStatus,diagnosisNotes:diagnosis,mechanicName:mechanic,estimatedDeliveryDate:estimatedDelivery,revision:order.revision+1,updatedAt:new Date()}).where(and(eq(repairOrders.id,order.id),eq(repairOrders.revision,order.revision)));
+    await tx.insert(repairStatusHistory).values({repairOrderId:order.id,previousStatus:order.status,nextStatus:input.status as OperationalStatus,note,changedBy:actor.userId});
+    await tx.insert(auditLogs).values({organizationId:actor.organizationId,workshopId:actor.workshopId,actorUserId:actor.userId,action:'repair.updated',entityType:'repair_order',entityId:order.id,metadata:{previousStatus:order.status,nextStatus:input.status,changes:{diagnosis:diagnosis !== order.diagnosis,mechanic:mechanic !== order.mechanic,estimatedDelivery:estimatedDelivery !== order.estimatedDelivery},note}});
+    return {revision:order.revision+1};
   });
 }

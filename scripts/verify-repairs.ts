@@ -1,7 +1,10 @@
 import nextEnv from '@next/env'; import {Pool,neonConfig} from '@neondatabase/serverless'; import ws from 'ws'; import {randomUUID} from 'node:crypto'; import assert from 'node:assert/strict';
 nextEnv.loadEnvConfig(process.cwd()); neonConfig.webSocketConstructor=ws;
-const {createRepairForSession,listRepairsForSession}=await import('../src/repairs/service');
+const {createRepairForSession,listRepairsForSession,updateRepairForSession}=await import('../src/repairs/service');
 const pool=new Pool({connectionString:process.env.DATABASE_URL_UNPOOLED,max:1}); const c=await pool.connect();
+const txPool = (globalThis as typeof globalThis & {neonTransactionPool?: Pool}).neonTransactionPool;
+txPool?.on('error', () => {});
+const keepAlive = setInterval(() => { void c.query('SELECT 1').catch(() => {}); }, 15000);
 const org=randomUUID(), workshop=randomUUID(), otherWorkshop=randomUUID(),customer=randomUUID(),otherCustomer=randomUUID(),moto=randomUUID();
 const roles=['admin','workshop_manager','mechanic','cashier'] as const;
 const actors=roles.map(role=>({sessionId:randomUUID(),userId:randomUUID(),name:`TEST REPAIR ${role}`,organizationId:org,workshopId:workshop,role,mustChangePassword:false}));
@@ -29,16 +32,36 @@ try {
  await c.query("UPDATE customers SET full_name='Nombre editado' WHERE id=$1",[customer]); await c.query("UPDATE motorcycles SET model='Modelo editado' WHERE id=$1",[moto]);
  const listed=await listRepairsForSession(cashier); assert.equal(listed.length,3); assert.ok(listed.every(x=>x.customer==='Cliente original' && x.motorcycle==='Marca Modelo' && !('quotedTotal' in x)));
  assert.equal((await listRepairsForSession({...cashier,workshopId:otherWorkshop})).length,0);
- await c.query('UPDATE sessions SET revoked_at=now() WHERE id=$1',[mechanic.sessionId]); await assert.rejects(createRepairForSession(mechanic,{...base,requestId:randomUUID()}));
+ const update={id:base.requestId,revision:0,diagnosis:'Revisión inicial',mechanicId:admin.userId,estimatedDelivery:'2026-12-05',status:'in_progress',note:'Inicio directo'};
+ await assert.rejects(updateRepairForSession(cashier,update));
+ await assert.rejects(updateRepairForSession({...admin,workshopId:otherWorkshop},update));
+ await assert.rejects(updateRepairForSession(admin,{...update,status:'ready'}));
+ await assert.rejects(updateRepairForSession(admin,{...update,mechanicId:cashier.userId}));
+ const race=await Promise.allSettled([updateRepairForSession(admin,update),updateRepairForSession(manager,update)]);
+ assert.equal(race.filter(r=>r.status==='fulfilled').length,1);
+ await assert.rejects(updateRepairForSession(mechanic,update));
+ let current=await c.query('SELECT status,revision,mechanic_name,diagnosis_notes,reported_problem,quoted_total FROM repair_orders WHERE id=$1',[base.requestId]);
+ assert.equal(current.rows[0].revision,1); assert.equal(current.rows[0].mechanic_name,admin.name); assert.equal(current.rows[0].reported_problem,base.problem); assert.equal(current.rows[0].quoted_total,null);
+ await updateRepairForSession(mechanic,{...update,revision:1,mechanicId:'keep',status:'waiting_parts',note:'Esperando pieza'});
+ await updateRepairForSession(manager,{...update,revision:2,mechanicId:'keep',status:'in_progress',note:''});
+ await updateRepairForSession(admin,{...update,revision:3,mechanicId:'keep',status:'ready',note:'Trabajo terminado'});
+ await assert.rejects(updateRepairForSession(admin,{...update,revision:4,mechanicId:'keep',status:'in_progress',note:' '}));
+ await updateRepairForSession(admin,{...update,revision:4,mechanicId:'keep',status:'in_progress',note:'Ajuste adicional'});
+ await assert.rejects(updateRepairForSession(admin,{...update,revision:5,mechanicId:'keep',status:'delivered'}));
+ const trail=await c.query('SELECT previous_status,next_status,note,changed_by FROM repair_status_history WHERE repair_order_id=$1 ORDER BY created_at',[base.requestId]);
+ assert.equal(trail.rowCount,6); assert.equal(trail.rows.at(-1).note,'Ajuste adicional'); assert.equal(trail.rows.at(-1).changed_by,admin.userId);
+ const audits=await c.query("SELECT count(*)::int n FROM audit_logs WHERE entity_id=$1 AND action='repair.updated'",[base.requestId]); assert.equal(audits.rows[0].n,5);
+ await c.query('UPDATE sessions SET revoked_at=now() WHERE id=$1',[mechanic.sessionId]); await assert.rejects(createRepairForSession(mechanic,{...base,requestId:randomUUID()})); await assert.rejects(updateRepairForSession(mechanic,{...update,revision:5,mechanicId:'keep'}));
  await c.query("UPDATE memberships SET role='cashier' WHERE user_id=$1",[manager.userId]); await assert.rejects(createRepairForSession(manager,{...base,requestId:randomUUID()}));
  console.log('Recepción real: roles, concurrencia, duplicados, consecutivos, historial, snapshots, aislamiento y revocación comprobados.');
 } finally {
  if(created) {await c.query('BEGIN'); try {
+  await c.query('DELETE FROM audit_logs WHERE organization_id=$1',[org]);
   await c.query('DELETE FROM repair_status_history WHERE repair_order_id IN (SELECT id FROM repair_orders WHERE organization_id=$1)',[org]);
   await c.query('DELETE FROM repair_orders WHERE organization_id=$1',[org]); await c.query('DELETE FROM document_sequences WHERE workshop_id IN ($1,$2)',[workshop,otherWorkshop]);
   await c.query('DELETE FROM motorcycles WHERE organization_id=$1',[org]); await c.query('DELETE FROM customers WHERE organization_id=$1',[org]);
   await c.query('DELETE FROM sessions WHERE organization_id=$1',[org]); await c.query('DELETE FROM memberships WHERE organization_id=$1',[org]);
   await c.query('DELETE FROM users WHERE id=ANY($1::uuid[])',[actors.map(a=>a.userId)]); await c.query('DELETE FROM workshops WHERE organization_id=$1',[org]); await c.query("DELETE FROM organizations WHERE id=$1 AND name='TEST REPAIR'",[org]); await c.query('COMMIT');
  } catch(e) {await c.query('ROLLBACK');throw e;} } else await c.query('ROLLBACK');
- c.release(); await pool.end();
+ clearInterval(keepAlive); c.release(); await pool.end(); await txPool?.end();
 }

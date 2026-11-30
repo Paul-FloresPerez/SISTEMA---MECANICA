@@ -1,10 +1,11 @@
 import 'server-only';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { dbQuery, dbTx } from '../db/client';
-import { customers, motorcycles, repairOrders, repairStatusHistory, documentSequences, memberships, users, auditLogs } from '../db/schema';
+import { customers, motorcycles, repairOrders, repairStatusHistory, documentSequences, memberships, users, auditLogs, repairLines, inventoryBalances, inventoryMovements, products, stockLocations } from '../db/schema';
 import { requirePermission } from '../auth/authorization';
 import { hasPermission } from '../auth/permissions';
 import { lockActor } from '../auth/transaction-authorization';
+import { applyInventoryMovement } from '../inventory/engine';
 import type { getSession } from '../auth/session';
 import { allowedTransitions, repairStatuses, type OperationalStatus } from './policy';
 
@@ -27,7 +28,8 @@ export async function getRepair(id: string) {
   const [order] = await dbQuery.select({ id: repairOrders.id, code: repairOrders.code, customer: repairOrders.customerNameSnapshot, motorcycle: repairOrders.motorcycleSnapshot, plate: repairOrders.plateSnapshot, problem: repairOrders.reportedProblem, status: repairOrders.status, createdAt: repairOrders.createdAt, estimatedDelivery: repairOrders.estimatedDeliveryDate, mechanic: repairOrders.mechanicName, mileage: repairOrders.mileageAtEntry, diagnosis: repairOrders.diagnosisNotes, revision: repairOrders.revision }).from(repairOrders).where(and(eq(repairOrders.id,id),eq(repairOrders.organizationId,actor.organizationId),eq(repairOrders.workshopId,actor.workshopId))).limit(1);
   if (!order) return null;
   const history = await dbQuery.select({id:repairStatusHistory.id, previousStatus:repairStatusHistory.previousStatus, nextStatus:repairStatusHistory.nextStatus, note:repairStatusHistory.note, createdAt:repairStatusHistory.createdAt, actor:users.fullName}).from(repairStatusHistory).leftJoin(users,eq(users.id,repairStatusHistory.changedBy)).where(eq(repairStatusHistory.repairOrderId,order.id)).orderBy(desc(repairStatusHistory.createdAt),desc(repairStatusHistory.id));
-  return { ...order, history };
+  const parts = await listRepairPartsForSession(actor, order.id);
+  return { ...order, history, parts };
 }
 export async function repairMechanics() {
   const actor = await requirePermission('repairs:write');
@@ -93,5 +95,45 @@ export async function updateRepairForSession(actor: Actor, input: RepairUpdate) 
     await tx.insert(repairStatusHistory).values({repairOrderId:order.id,previousStatus:order.status,nextStatus:input.status as OperationalStatus,note,changedBy:actor.userId});
     await tx.insert(auditLogs).values({organizationId:actor.organizationId,workshopId:actor.workshopId,actorUserId:actor.userId,action:'repair.updated',entityType:'repair_order',entityId:order.id,metadata:{previousStatus:order.status,nextStatus:input.status,changes:{diagnosis:diagnosis !== order.diagnosis,mechanic:mechanic !== order.mechanic,estimatedDelivery:estimatedDelivery !== order.estimatedDelivery},note}});
     return {revision:order.revision+1};
+  });
+}
+
+export type RepairPartInput = { requestId:string; orderId:string; revision:number; source:'inventory'|'customer'; productId:string; locationId:string; description:string; quantity:string; notes:string };
+const partQuantity = /^(?:0|[1-9]\d{0,10})(?:\.\d{1,3})?$/;
+export async function listRepairPartsForSession(actor:Actor, orderId:string) {
+  if (actor.mustChangePassword || !hasPermission(actor.role,'repairs:read') || !uuid.test(orderId)) throw new Error('Sin autorización.');
+  const base = { id:repairLines.id, source:repairLines.source, name:repairLines.nameSnapshot, sku:repairLines.skuSnapshot, quantity:repairLines.quantity, notes:repairLines.notes, createdAt:repairLines.createdAt, location:stockLocations.name };
+  const scope = and(eq(repairOrders.id,orderId),eq(repairOrders.organizationId,actor.organizationId),eq(repairOrders.workshopId,actor.workshopId));
+  const makeQuery = (withCosts:boolean) => dbQuery.select(withCosts ? {...base, unitCost:inventoryMovements.unitCostApplied, totalCost:inventoryMovements.totalCostApplied} : base).from(repairLines).innerJoin(repairOrders,eq(repairOrders.id,repairLines.repairOrderId)).leftJoin(inventoryMovements,and(eq(inventoryMovements.id,repairLines.inventoryMovementId),eq(inventoryMovements.organizationId,actor.organizationId),eq(inventoryMovements.workshopId,actor.workshopId))).leftJoin(stockLocations,eq(stockLocations.id,inventoryMovements.stockLocationId)).where(scope).orderBy(desc(repairLines.createdAt));
+  return makeQuery(actor.role === 'admin' || actor.role === 'workshop_manager');
+}
+export async function repairStockOptions() {
+  const actor=await requirePermission('repairs:write');
+  return dbQuery.select({productId:products.id, name:products.name, sku:products.sku, locationId:stockLocations.id, location:stockLocations.name, quantity:inventoryBalances.quantityOnHand}).from(inventoryBalances).innerJoin(products,and(eq(products.id,inventoryBalances.productId),eq(products.organizationId,actor.organizationId),eq(products.workshopId,actor.workshopId),eq(products.isActive,true))).innerJoin(stockLocations,and(eq(stockLocations.id,inventoryBalances.stockLocationId),eq(stockLocations.workshopId,actor.workshopId),eq(stockLocations.isActive,true))).where(and(eq(inventoryBalances.organizationId,actor.organizationId),eq(inventoryBalances.workshopId,actor.workshopId),sql`${inventoryBalances.quantityOnHand} > 0`)).orderBy(products.name,stockLocations.name);
+}
+export async function addRepairPart(input:RepairPartInput) { return addRepairPartForSession(await requirePermission('repairs:write'),input); }
+export async function addRepairPartForSession(actor:Actor,input:RepairPartInput) {
+  if (!input || typeof input !== 'object' || !['requestId','orderId','source','productId','locationId','description','quantity','notes'].every(k=>typeof input[k as keyof RepairPartInput] === 'string') || !uuid.test(input.requestId) || !uuid.test(input.orderId) || !Number.isSafeInteger(input.revision) || input.revision<0 || !['inventory','customer'].includes(input.source) || !partQuantity.test(input.quantity) || !/[1-9]/.test(input.quantity) || input.notes.trim().length>2000 || input.description.trim().length>200) throw new Error('Comprueba los datos del repuesto.');
+  if (input.source==='inventory' ? (!uuid.test(input.productId) || !uuid.test(input.locationId)) : !input.description.trim()) throw new Error('Comprueba los datos del repuesto.');
+  return dbTx.transaction(async tx=>{
+    await lockActor(tx,actor,'repairs:write');
+    const [order]=await tx.select({id:repairOrders.id,code:repairOrders.code,status:repairOrders.status,revision:repairOrders.revision}).from(repairOrders).where(and(eq(repairOrders.id,input.orderId),eq(repairOrders.organizationId,actor.organizationId),eq(repairOrders.workshopId,actor.workshopId))).for('update');
+    if (!order) throw new Error('Orden no encontrada.');
+    if (order.revision!==input.revision) throw new Error('La orden fue actualizada por otra persona. Actualiza la página y vuelve a intentarlo.');
+    if (!['received','diagnosis','in_progress','waiting_parts'].includes(order.status)) throw new Error('La orden no admite repuestos.');
+    const [duplicate]=await tx.select({id:repairLines.id}).from(repairLines).where(eq(repairLines.id,input.requestId)).limit(1);
+    if (duplicate) throw new Error('Esta solicitud ya fue registrada.');
+    if(input.source==='inventory') {
+      const [product]=await tx.select({name:products.name,sku:products.sku}).from(products).where(and(eq(products.id,input.productId),eq(products.organizationId,actor.organizationId),eq(products.workshopId,actor.workshopId),eq(products.isActive,true))).limit(1);
+      if (!product) throw new Error('Producto activo no encontrado.');
+      const movement=await applyInventoryMovement(tx,actor,{productId:input.productId,locationId:input.locationId,quantity:input.quantity,type:'repair_consumption',referenceType:'repair_line',referenceId:input.requestId,reason:`Repuesto para ${order.code}`,requireExisting:true});
+      const [cost]=await tx.select({unit:inventoryMovements.unitCostApplied}).from(inventoryMovements).where(eq(inventoryMovements.id,movement.id));
+      await tx.insert(repairLines).values({id:input.requestId,repairOrderId:order.id,productId:input.productId,source:'inventory',nameSnapshot:product.name,skuSnapshot:product.sku,quantity:input.quantity,unitCostSnapshot:cost.unit,inventoryMovementId:movement.id,notes:input.notes.trim()||null});
+    } else {
+      await tx.insert(repairLines).values({id:input.requestId,repairOrderId:order.id,source:'customer',nameSnapshot:input.description.trim(),quantity:input.quantity,unitCostSnapshot:'0',notes:input.notes.trim()||null});
+    }
+    await tx.update(repairOrders).set({revision:order.revision+1,updatedAt:new Date()}).where(eq(repairOrders.id,order.id));
+    await tx.insert(auditLogs).values({organizationId:actor.organizationId,workshopId:actor.workshopId,actorUserId:actor.userId,action:'repair.part_added',entityType:'repair_order',entityId:order.id,metadata:{lineId:input.requestId,source:input.source}});
+    return {id:input.requestId};
   });
 }

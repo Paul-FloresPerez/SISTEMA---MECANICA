@@ -360,7 +360,7 @@ export const repairLines = pgTable('repair_lines', {
   nameSnapshot: varchar('name_snapshot', { length: 200 }).notNull(),
   skuSnapshot: varchar('sku_snapshot', { length: 80 }),
   quantity: quantity('quantity').notNull(),
-  unitCostSnapshot: money('unit_cost_snapshot').notNull().default('0'),
+  unitCostSnapshot: numeric('unit_cost_snapshot', { precision: 18, scale: 6 }).notNull().default('0'),
   unitPrice: money('unit_price').notNull().default('0'),
   supplierName: varchar('supplier_name', { length: 160 }),
   notes: text('notes'),

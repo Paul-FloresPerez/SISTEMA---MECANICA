@@ -1,3 +1,4 @@
+import './lib/safe-errors.mjs';
 import nextEnv from '@next/env'; import { Pool, neonConfig } from '@neondatabase/serverless'; import ws from 'ws'; import { randomUUID } from 'node:crypto'; import assert from 'node:assert/strict';
 nextEnv.loadEnvConfig(process.cwd()); neonConfig.webSocketConstructor=ws;
 const {createExpenseForSession,listExpensesForSession,getExpenseForSession,payExpenseForSession}=await import('../src/expenses/service');

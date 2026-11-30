@@ -1,3 +1,4 @@
+import './lib/safe-errors.mjs';
 // Execute after `npm run build`; inspect production browser chunks, not server files.
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';

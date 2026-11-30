@@ -1,9 +1,9 @@
+import './lib/safe-errors.mjs';
 import nextEnv from '@next/env'; import {Pool,neonConfig} from '@neondatabase/serverless'; import ws from 'ws'; import {randomUUID} from 'node:crypto'; import assert from 'node:assert/strict';
 nextEnv.loadEnvConfig(process.cwd()); neonConfig.webSocketConstructor=ws;
 const {createRepairForSession,listRepairsForSession,updateRepairForSession}=await import('../src/repairs/service');
 const pool=new Pool({connectionString:process.env.DATABASE_URL_UNPOOLED,max:1}); const c=await pool.connect();
 const txPool = (globalThis as typeof globalThis & {neonTransactionPool?: Pool}).neonTransactionPool;
-txPool?.on('error', () => {});
 const keepAlive = setInterval(() => { void c.query('SELECT 1').catch(() => {}); }, 15000);
 const org=randomUUID(), workshop=randomUUID(), otherWorkshop=randomUUID(),customer=randomUUID(),otherCustomer=randomUUID(),moto=randomUUID();
 const roles=['admin','workshop_manager','mechanic','cashier'] as const;

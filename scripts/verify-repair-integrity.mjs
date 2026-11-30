@@ -1,3 +1,4 @@
+import './lib/safe-errors.mjs';
 import nextEnv from '@next/env';
 import { Pool, neonConfig } from '@neondatabase/serverless';
 import ws from 'ws';
@@ -53,5 +54,5 @@ try {
  await denied('INSERT INTO payment_allocations (payment_id,purchase_line_id,amount) VALUES ($1,$2,1)',[otherPayment,directLine],['payment_allocations_scope_check']);
  await c.query('ROLLBACK');
  console.log('Repair integrity checks passed; all test data rolled back.');
-} catch(e) { try { await c.query('ROLLBACK'); } catch {} console.error(e); process.exitCode=1; }
+} catch(e) { try { await c.query('ROLLBACK'); } catch {} console.error('Fallaron las comprobaciones de integridad de reparaciones.'); process.exitCode=1; }
 finally { c.release(); await pool.end(); }

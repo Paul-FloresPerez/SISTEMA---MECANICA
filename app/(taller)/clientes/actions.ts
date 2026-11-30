@@ -8,7 +8,7 @@ export async function saveCustomerAction(input: { id?: string; name: string; pho
     revalidatePath('/clientes');
     return { id: result.id, error: '' };
   } catch (error) {
-    console.error('Error al guardar cliente:', error instanceof Error ? error.name : 'UnknownError');
+    console.error('Error al guardar cliente.');
     return { id: '', error: 'No se pudo guardar. Verifica los datos, el documento y tus permisos.' };
   }
 }

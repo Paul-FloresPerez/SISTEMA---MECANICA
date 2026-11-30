@@ -1,3 +1,4 @@
+import './lib/safe-errors.mjs';
 // Run against a local development server and the authorized development database.
 import env from '@next/env';
 import { Pool, neonConfig } from '@neondatabase/serverless';

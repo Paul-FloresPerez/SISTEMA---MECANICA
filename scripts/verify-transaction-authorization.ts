@@ -1,3 +1,4 @@
+import './lib/safe-errors.mjs';
 import nextEnv from '@next/env';
 import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';

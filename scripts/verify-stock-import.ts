@@ -1,3 +1,4 @@
+import './lib/safe-errors.mjs';
 import nextEnv from '@next/env';
 import ExcelJS from 'exceljs-hardened';
 import { Pool, neonConfig } from '@neondatabase/serverless';

@@ -1,3 +1,4 @@
+import './lib/safe-errors.mjs';
 import nextEnv from '@next/env';
 import { Pool, neonConfig } from '@neondatabase/serverless';
 import { hash, Algorithm } from '@node-rs/argon2';

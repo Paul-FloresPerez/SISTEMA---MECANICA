@@ -19,3 +19,11 @@ Para cualquier cambio de interfaz, consultar y cumplir `docs/design-system.md`. 
 - Al finalizar, informar el hash del commit, los archivos modificados, las funcionalidades implementadas, las pruebas ejecutadas y los pendientes.
 - No publicar implementaciones incompletas como funcionales ni subir credenciales, archivos sensibles o cambios ajenos a la tarea.
 - No realizar merge a `main` sin autorización del usuario.
+
+## Protección de credenciales y registros
+
+- Nunca imprimir ni registrar contraseñas, tokens, cookies de sesión, variables de entorno, cadenas de conexión o errores y objetos completos de clientes de base de datos. Usar mensajes constantes y códigos de error permitidos explícitamente.
+- Los comandos de terminal deben cargar `scripts/lib/safe-errors.mjs` antes de cualquier conexión y no deben mostrar errores originales en manejadores o limpiezas. Los errores no controlados deben producir un código de salida distinto de cero.
+- Tratar las salidas de herramientas de terceros, los volcados, las trazas, los archivos temporales y los registros como potencialmente sensibles; no incluir sus valores en mensajes, capturas o commits. Verificar los cambios preparados y el historial sin imprimir coincidencias.
+- Comprobar las conexiones con consultas de solo lectura y sin mostrar su configuración. No ejecutar migraciones como parte de una prueba de conectividad.
+- Ante una exposición, informar al propietario, rotar la credencial y actualizar los entornos afectados; eliminar o restringir los registros que la contengan cuando sea posible y sin borrar datos ajenos.

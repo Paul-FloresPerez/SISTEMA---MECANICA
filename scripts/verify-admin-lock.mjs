@@ -1,3 +1,4 @@
+import './lib/safe-errors.mjs';
 import env from '@next/env';
 import { Pool, neonConfig } from '@neondatabase/serverless';
 import ws from 'ws';

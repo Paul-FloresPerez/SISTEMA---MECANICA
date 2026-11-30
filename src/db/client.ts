@@ -22,6 +22,12 @@ const globalForDatabase = globalThis as typeof globalThis & {
 
 const transactionPool = globalForDatabase.neonTransactionPool ?? new Pool({ connectionString: databaseUrl });
 
+// A pool error may contain the connection string inside the driver client.
+// Log only a fixed message and let active transactions fail normally.
+if (!globalForDatabase.neonTransactionPool) {
+  transactionPool.on('error', () => console.error('Error de conexión de base de datos.'));
+}
+
 if (process.env.NODE_ENV !== 'production') {
   globalForDatabase.neonTransactionPool = transactionPool;
 }

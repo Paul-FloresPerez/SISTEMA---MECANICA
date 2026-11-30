@@ -182,6 +182,8 @@ export const customers = pgTable('customers', {
   updatedAt: updatedAt(),
 }, (table) => [
   unique('customers_organization_id_id_unique').on(table.organizationId, table.id),
+  unique('customers_workshop_id_id_unique').on(table.workshopId, table.id),
+  foreignKey({ columns: [table.organizationId, table.workshopId], foreignColumns: [workshops.organizationId, workshops.id], name: 'customers_workshop_tenant_fk' }),
   uniqueIndex('customers_document_number_unique').on(table.organizationId, table.documentNumber).where(sql`${table.documentNumber} is not null`),
   index('customers_workshop_name_idx').on(table.workshopId, table.fullName),
   index('customers_workshop_phone_idx').on(table.workshopId, table.phone),
@@ -204,6 +206,9 @@ export const motorcycles = pgTable('motorcycles', {
   updatedAt: updatedAt(),
 }, (table) => [
   unique('motorcycles_organization_id_id_unique').on(table.organizationId, table.id),
+  unique('motorcycles_workshop_customer_id_unique').on(table.workshopId, table.customerId, table.id),
+  foreignKey({ columns: [table.organizationId, table.workshopId], foreignColumns: [workshops.organizationId, workshops.id], name: 'motorcycles_workshop_tenant_fk' }),
+  foreignKey({ columns: [table.workshopId, table.customerId], foreignColumns: [customers.workshopId, customers.id], name: 'motorcycles_customer_workshop_fk' }),
   uniqueIndex('motorcycles_workshop_plate_unique').on(table.workshopId, table.plate).where(sql`${table.plate} is not null`),
   uniqueIndex('motorcycles_organization_vin_unique').on(table.organizationId, table.vin).where(sql`${table.vin} is not null`),
   index('motorcycles_customer_id_idx').on(table.customerId),
@@ -236,6 +241,7 @@ export const products = pgTable('products', {
   updatedAt: updatedAt(),
 }, (table) => [
   unique('products_organization_id_id_unique').on(table.organizationId, table.id),
+  foreignKey({ columns: [table.organizationId, table.workshopId], foreignColumns: [workshops.organizationId, workshops.id], name: 'products_workshop_tenant_fk' }),
   unique('products_workshop_id_id_unique').on(table.workshopId, table.id),
   unique('products_workshop_sku_unique').on(table.workshopId, table.sku),
   index('products_workshop_active_idx').on(table.workshopId, table.name).where(sql`${table.isActive}`),
@@ -324,6 +330,9 @@ export const repairOrders = pgTable('repair_orders', {
   updatedAt: updatedAt(),
 }, (table) => [
   unique('repair_orders_organization_id_id_unique').on(table.organizationId, table.id),
+  unique('repair_orders_workshop_id_id_unique').on(table.workshopId, table.id),
+  foreignKey({ columns: [table.organizationId, table.workshopId], foreignColumns: [workshops.organizationId, workshops.id], name: 'repair_orders_workshop_tenant_fk' }),
+  foreignKey({ columns: [table.workshopId, table.customerId, table.motorcycleId], foreignColumns: [motorcycles.workshopId, motorcycles.customerId, motorcycles.id], name: 'repair_orders_motorcycle_owner_fk' }),
   unique('repair_orders_workshop_code_unique').on(table.workshopId, table.code),
   index('repair_orders_workshop_status_created_idx').on(table.workshopId, table.status, table.createdAt),
   index('repair_orders_customer_id_idx').on(table.customerId),
@@ -360,6 +369,10 @@ export const repairLines = pgTable('repair_lines', {
 }, (table) => [
   index('repair_lines_repair_order_id_idx').on(table.repairOrderId),
   index('repair_lines_product_id_idx').on(table.productId),
+  uniqueIndex('repair_lines_movement_unique').on(table.inventoryMovementId).where(sql`${table.inventoryMovementId} is not null`),
+  foreignKey({ columns: [table.inventoryMovementId], foreignColumns: [inventoryMovements.id], name: 'repair_lines_movement_fk' }),
+  check('repair_lines_source_check', sql`(${table.source} = 'inventory' and ${table.productId} is not null and ${table.inventoryMovementId} is not null) or (${table.source} <> 'inventory' and ${table.inventoryMovementId} is null)`),
+  check('repair_lines_customer_cost_check', sql`${table.source} <> 'customer' or ${table.unitCostSnapshot} = 0`),
   check('repair_lines_quantity_check', sql`${table.quantity} > 0`),
   check('repair_lines_cost_check', sql`${table.unitCostSnapshot} >= 0`),
   check('repair_lines_price_check', sql`${table.unitPrice} >= 0`),
@@ -380,6 +393,8 @@ export const repairExpenses = pgTable('repair_expenses', {
 }, (table) => [
   foreignKey({ columns: [table.organizationId, table.workshopId], foreignColumns: [workshops.organizationId, workshops.id], name: 'repair_expenses_workshop_tenant_fk' }),
   foreignKey({ columns: [table.organizationId, table.repairOrderId], foreignColumns: [repairOrders.organizationId, repairOrders.id], name: 'repair_expenses_repair_tenant_fk' }),
+  foreignKey({ columns: [table.workshopId, table.repairOrderId], foreignColumns: [repairOrders.workshopId, repairOrders.id], name: 'repair_expenses_repair_workshop_fk' }),
+  foreignKey({ columns: [table.workshopId, table.repairOrderId, table.purchaseLineId], foreignColumns: [purchaseLines.workshopId, purchaseLines.repairOrderId, purchaseLines.id], name: 'repair_expenses_direct_line_fk' }),
   uniqueIndex('repair_expenses_purchase_line_unique').on(table.purchaseLineId).where(sql`${table.purchaseLineId} is not null`),
   index('repair_expenses_repair_order_id_idx').on(table.repairOrderId),
   check('repair_expenses_amount_check', sql`${table.amount} >= 0`),
@@ -404,6 +419,7 @@ export const sales = pgTable('sales', {
   updatedAt: updatedAt(),
 }, (table) => [
   unique('sales_organization_id_id_unique').on(table.organizationId, table.id),
+  foreignKey({ columns: [table.organizationId, table.workshopId], foreignColumns: [workshops.organizationId, workshops.id], name: 'sales_workshop_tenant_fk' }),
   unique('sales_workshop_code_unique').on(table.workshopId, table.code),
   index('sales_workshop_status_sold_at_idx').on(table.workshopId, table.status, table.soldAt),
   index('sales_customer_id_idx').on(table.customerId),
@@ -423,6 +439,8 @@ export const saleLines = pgTable('sale_lines', {
   inventoryMovementId: uuid('inventory_movement_id'),
   createdAt: createdAt(),
 }, (table) => [
+  uniqueIndex('sale_lines_movement_unique').on(table.inventoryMovementId).where(sql`${table.inventoryMovementId} is not null`),
+  foreignKey({ columns: [table.inventoryMovementId], foreignColumns: [inventoryMovements.id], name: 'sale_lines_movement_fk' }),
   index('sale_lines_sale_id_idx').on(table.saleId),
   index('sale_lines_product_id_idx').on(table.productId),
   check('sale_lines_quantity_check', sql`${table.quantity} > 0`),
@@ -457,6 +475,8 @@ export const saleReturnLines = pgTable('sale_return_lines', {
   inventoryMovementId: uuid('inventory_movement_id'),
   createdAt: createdAt(),
 }, (table) => [
+  uniqueIndex('sale_return_lines_movement_unique').on(table.inventoryMovementId).where(sql`${table.inventoryMovementId} is not null`),
+  foreignKey({ columns: [table.inventoryMovementId], foreignColumns: [inventoryMovements.id], name: 'sale_return_lines_movement_fk' }),
   index('sale_return_lines_return_id_idx').on(table.saleReturnId),
   index('sale_return_lines_sale_line_id_idx').on(table.saleLineId),
   check('sale_return_lines_quantity_check', sql`${table.quantity} > 0`),
@@ -484,6 +504,8 @@ export const purchases = pgTable('purchases', {
   updatedAt: updatedAt(),
 }, (table) => [
   unique('purchases_organization_id_id_unique').on(table.organizationId, table.id),
+  unique('purchases_workshop_id_id_unique').on(table.workshopId, table.id),
+  foreignKey({ columns: [table.organizationId, table.workshopId], foreignColumns: [workshops.organizationId, workshops.id], name: 'purchases_workshop_tenant_fk' }),
   unique('purchases_workshop_code_unique').on(table.workshopId, table.code),
   index('purchases_workshop_status_date_idx').on(table.workshopId, table.status, table.purchasedOn),
   index('purchases_supplier_id_idx').on(table.supplierId),
@@ -506,9 +528,14 @@ export const purchaseLines = pgTable('purchase_lines', {
 }, (table) => [
   foreignKey({ columns: [table.organizationId, table.workshopId], foreignColumns: [workshops.organizationId, workshops.id], name: 'purchase_lines_workshop_tenant_fk' }),
   foreignKey({ columns: [table.organizationId, table.purchaseId], foreignColumns: [purchases.organizationId, purchases.id], name: 'purchase_lines_purchase_tenant_fk' }),
+  foreignKey({ columns: [table.workshopId, table.purchaseId], foreignColumns: [purchases.workshopId, purchases.id], name: 'purchase_lines_purchase_workshop_fk' }),
   foreignKey({ columns: [table.organizationId, table.repairOrderId], foreignColumns: [repairOrders.organizationId, repairOrders.id], name: 'purchase_lines_repair_tenant_fk' }),
+  foreignKey({ columns: [table.workshopId, table.repairOrderId], foreignColumns: [repairOrders.workshopId, repairOrders.id], name: 'purchase_lines_repair_workshop_fk' }),
   foreignKey({ columns: [table.workshopId, table.productId], foreignColumns: [products.workshopId, products.id], name: 'purchase_lines_product_workshop_fk' }),
+  foreignKey({ columns: [table.inventoryMovementId], foreignColumns: [inventoryMovements.id], name: 'purchase_lines_movement_fk' }),
   unique('purchase_lines_organization_id_id_unique').on(table.organizationId, table.id),
+  unique('purchase_lines_workshop_repair_id_unique').on(table.workshopId, table.repairOrderId, table.id),
+  uniqueIndex('purchase_lines_movement_unique').on(table.inventoryMovementId).where(sql`${table.inventoryMovementId} is not null`),
   index('purchase_lines_purchase_id_idx').on(table.purchaseId),
   index('purchase_lines_product_id_idx').on(table.productId),
   index('purchase_lines_repair_order_id_idx').on(table.repairOrderId),
@@ -545,6 +572,8 @@ export const purchaseReturnLines = pgTable('purchase_return_lines', {
   inventoryMovementId: uuid('inventory_movement_id'),
   createdAt: createdAt(),
 }, (table) => [
+  uniqueIndex('purchase_return_lines_movement_unique').on(table.inventoryMovementId).where(sql`${table.inventoryMovementId} is not null`),
+  foreignKey({ columns: [table.inventoryMovementId], foreignColumns: [inventoryMovements.id], name: 'purchase_return_lines_movement_fk' }),
   index('purchase_return_lines_return_id_idx').on(table.purchaseReturnId),
   index('purchase_return_lines_purchase_line_id_idx').on(table.purchaseLineId),
   check('purchase_return_lines_quantity_check', sql`${table.quantity} > 0`),
@@ -572,6 +601,7 @@ export const operatingExpenses = pgTable('operating_expenses', {
   updatedAt: updatedAt(),
 }, (table) => [
   unique('operating_expenses_organization_id_id_unique').on(table.organizationId, table.id),
+  foreignKey({ columns: [table.organizationId, table.workshopId], foreignColumns: [workshops.organizationId, workshops.id], name: 'operating_expenses_workshop_tenant_fk' }),
   index('operating_expenses_workshop_status_date_idx').on(table.workshopId, table.status, table.incurredOn),
   check('operating_expenses_amount_check', sql`${table.amount} > 0`),
 ]);
@@ -605,6 +635,7 @@ export const payments = pgTable('payments', {
   updatedAt: updatedAt(),
 }, (table) => [
   unique('payments_organization_id_id_unique').on(table.organizationId, table.id),
+  foreignKey({ columns: [table.organizationId, table.workshopId], foreignColumns: [workshops.organizationId, workshops.id], name: 'payments_workshop_tenant_fk' }),
   unique('payments_workshop_idempotency_key_unique').on(table.workshopId, table.idempotencyKey),
   index('payments_workshop_status_paid_at_idx').on(table.workshopId, table.status, table.paidAt),
   index('payments_reversed_payment_id_idx').on(table.reversedPaymentId),
@@ -661,6 +692,9 @@ export const inventoryMovements = pgTable('inventory_movements', {
   createdAt: createdAt(),
 }, (table) => [
   index('inventory_movements_product_created_idx').on(table.productId, table.createdAt),
+  foreignKey({ columns: [table.organizationId, table.workshopId], foreignColumns: [workshops.organizationId, workshops.id], name: 'inventory_movements_workshop_tenant_fk' }),
+  foreignKey({ columns: [table.workshopId, table.productId], foreignColumns: [products.workshopId, products.id], name: 'inventory_movements_product_workshop_fk' }),
+  foreignKey({ columns: [table.workshopId, table.stockLocationId], foreignColumns: [stockLocations.workshopId, stockLocations.id], name: 'inventory_movements_location_workshop_fk' }),
   index('inventory_movements_location_created_idx').on(table.stockLocationId, table.createdAt),
   index('inventory_movements_reference_idx').on(table.referenceType, table.referenceId),
   unique('inventory_movements_reference_unique').on(table.referenceType, table.referenceId, table.productId, table.stockLocationId),

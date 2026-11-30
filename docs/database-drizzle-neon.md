@@ -111,14 +111,14 @@ erDiagram
 | `audit_logs` | tenant, usuario opcional, acción, entidad, `entity_id`, metadatos seguros, fecha | append-only; no contiene contraseñas, tokens ni datos de conexión. |
 | `document_sequences` | `workshop_id`, `document_type`, `year`, `last_value` | único `(workshop_id, document_type, year)`. Se bloquea en la misma transacción para generar `ZR-2026-001`, ventas y compras sin colisiones. |
 
-Todo registro operativo incluye `organization_id`, `workshop_id`, `created_at`, `updated_at` y, cuando aplique, `created_by`. Aunque `organization_id` sea deducible por `workshop_id`, conservarlo facilita RLS, particionado futuro y validación de tenant; se valida que ambos pertenezcan al mismo negocio.
+Los documentos operativos principales incluyen `organization_id` y `workshop_id`; las partidas y asignaciones normalizadas heredan el ámbito de sus documentos. Las fechas y el actor se guardan donde corresponda. Aunque `organization_id` sea deducible por `workshop_id`, conservarlo facilita RLS, particionado futuro y validación de tenant; se valida que ambos pertenezcan al mismo negocio.
 
 ### Clientes y motocicletas
 
 | Tabla | Campos esenciales | Reglas |
 | --- | --- | --- |
 | `customers` | `id`, tenant, `full_name`, teléfono, email, tipo/documento, notas, `is_active` | índice por `(workshop_id, full_name)` y teléfono. `document_number` único por organización sólo si no es nulo. |
-| `motorcycles` | `id`, tenant, `customer_id`, marca, modelo, año, placa, VIN, cilindrada, color, kilometraje actual | placa única por taller cuando exista; VIN único por organización cuando exista. Año con `CHECK` razonable; kilometraje no negativo. |
+| `motorcycles` | `id`, tenant, `customer_id`, marca, modelo, año, placa, VIN, cilindrada, color, kilometraje actual | placa única por taller cuando exista; VIN único por organización cuando exista. Kilometraje no negativo; el cliente debe pertenecer al mismo taller. |
 | `motorcycle_ownership_history` (fase posterior) | `motorcycle_id`, `customer_id`, `started_at`, `ended_at` | No es necesaria para el flujo actual, pero evita perder historial si una moto cambia de dueño. |
 
 Una reparación toma un snapshot de cliente, motocicleta, placa y kilometraje de ingreso. Por tanto, editar al cliente o la moto después no altera una orden histórica.
@@ -131,7 +131,7 @@ Una reparación toma un snapshot de cliente, motocicleta, placa y kilometraje de
 | `products` | `id`, tenant, `sku`, nombre, marca, categoría, `sale_price`, `min_stock`, `is_active` | SKU único por taller. El costo vigente no es fuente de verdad histórica. |
 | `stock_locations` | `id`, `workshop_id`, nombre, `is_default` | inicialmente una ubicación “Almacén principal”; permite más almacenes después. |
 | `inventory_balances` | `product_id`, `stock_location_id`, `organization_id`, `workshop_id`, `quantity_on_hand`, `inventory_value`, `average_unit_cost`, `version` | PK compuesta por producto/ubicación y FKs compuestas tenant→taller, tenant→producto y taller→ubicación impiden cruces. Proyección bloqueada por fila. |
-| `inventory_movements` | `id`, tenant, producto, ubicación, `movement_type`, `quantity_delta`, `unit_cost_applied`, `total_cost_applied`, saldo/valor antes y después, referencia única por línea de origen, `reverses_movement_id` | append-only; una sola reversión por movimiento fuente. Las líneas de venta/compra/reparación referencian un único movimiento y el índice único evita duplicar el asiento para una línea. |
+| `inventory_movements` | `id`, tenant, producto, ubicación, `movement_type`, `quantity_delta`, `unit_cost_applied`, `total_cost_applied`, saldo/valor antes y después, referencia única por línea de origen, `reverses_movement_id` | append-only; una sola reversión por movimiento fuente. Las partidas de compra, reparación, venta y devolución tienen una referencia única al movimiento y validan su tipo y referencia; en compra y reparación también se valida producto y ámbito. Las demás reglas de ventas se implementarán en su etapa. |
 
 `movement_type`: `purchase_receipt`, `repair_consumption`, `sale`, `sale_return`, `purchase_return`, `adjustment_in`, `adjustment_out`, `void_reversal`.
 
@@ -149,10 +149,14 @@ La entrada actualiza el costo promedio ponderado con `(valor anterior + costo re
 | --- | --- | --- |
 | `repair_orders` | `id`, tenant, código, cliente/moto, estado, problema reportado, diagnóstico, mecánico asignado, kilometraje ingreso, `quoted_total` nullable, entrega estimada nullable, fechas | único `(workshop_id, code)`. Precio `NULL` hasta cotizar. No permite `entregada` sin precio definido ni saldo pendiente salvo permiso de administrador. |
 | `repair_status_history` | `repair_order_id`, estado previo/nuevo, observación, actor, fecha | se inserta por cada cambio; el estado de la orden es la proyección actual. |
-| `repair_lines` | orden, tipo (`inventory_part`, `direct_part`, `customer_part`, `labor`, `other`), producto opcional, descripción snapshot, cantidad, costo/precio unitario, total, `inventory_movement_id` opcional | cantidades positivas. Para `inventory_part`, producto y movimiento son obligatorios y el movimiento es único. Para pieza aportada por cliente, costo de taller es 0. |
+| `repair_lines` | orden, origen (`inventory`, `direct_purchase`, `customer`), producto opcional, descripción snapshot, cantidad, costo/precio unitario, `inventory_movement_id` opcional | cantidades positivas. Para `inventory`, producto y movimiento son obligatorios y el movimiento es único; para los otros orígenes no se vincula movimiento. La pieza aportada por el cliente tiene costo cero. |
 | `repair_expenses` | tenant, orden, `purchase_line_id` opcional, categoría, descripción, monto, fecha | no representa ingreso. Compra directa de repuesto se reconoce como costo desde la línea de compra o su gasto vinculado, nunca por ambas rutas; `purchase_line_id` es único y enlaza los pagos correspondientes. |
 
-La orden puede ingresar sólo con cliente, moto y problema; repuestos, gastos, diagnóstico, precio y entrega estimada pueden añadirse después. Los precios y costos de `repair_lines` son snapshots y no se recalculan cuando cambia el producto.
+La FK compuesta de la orden exige que la motocicleta pertenezca al cliente seleccionado y al mismo taller. Por ello no se puede cambiar su propietario mientras existan órdenes que referencien la relación anterior; la futura gestión de cambios de dueño requerirá un modelo histórico compatible.
+
+La orden puede ingresar sólo con cliente, moto y problema; repuestos, gastos, diagnóstico, precio y entrega estimada pueden añadirse después. Los precios y costos de `repair_lines` son snapshots monetarios de dos decimales y no se recalculan cuando cambia el producto; el movimiento de inventario conserva el costo unitario aplicado con seis decimales.
+
+Las migraciones `0007` y `0008` refuerzan las claves compuestas entre organización, taller, cliente, motocicleta, orden, compra directa, gasto y producto. Una compra directa vinculada desde `repair_expenses` debe corresponder a la misma orden y taller; su vínculo es único. Los movimientos de reparación deben ser `repair_consumption`, apuntar a la propia partida mediante `reference_type = repair_line` y coincidir en producto y ámbito. Los movimientos de compra vinculados deben ser `purchase_receipt` con referencia a su propia partida. No se duplican columnas de ámbito en `repair_lines` ni `payment_allocations`: los disparadores SQL incluidos en la migración comprueban sus documentos relacionados y validan los datos preexistentes antes de instalarse. Los identificadores de organización/taller y la identidad de los movimientos vinculados son inmutables para impedir que una actualización posterior invalide esas comprobaciones. Las restricciones expresables están en Drizzle; los disparadores son SQL versionado y deben conservarse en futuras migraciones. La migración se valida transaccionalmente contra los datos existentes y aborta ante incompatibilidades; no los corrige ni los elimina.
 
 ### Ventas, compras y gastos
 
@@ -176,7 +180,7 @@ El directorio de proveedores se comparte entre los talleres de una misma organiz
 | Tabla | Campos esenciales | Reglas |
 | --- | --- | --- |
 | `payments` | tenant, dirección (`inbound`/`outbound`), método, monto, fecha, referencia externa, estado (`pending`, `confirmed`, `voided`, `reversed`), nota, `idempotency_key` | Es el movimiento de dinero. `inbound` cobra ventas/reparaciones o recibe devolución de proveedor; `outbound` paga compras/gastos o reembolsa clientes. |
-| `payment_allocations` | `payment_id`, monto aplicado, exactamente un destino: reparación, venta, compra, compra directa, gasto de reparación o gasto operativo | `CHECK` de exactamente un destino. Permite pagos parciales y repartidos. La suma confirmada debe corresponder al pago; servicios transaccionales validan saldo, dirección y pertenencia al tenant. |
+| `payment_allocations` | `payment_id`, monto aplicado, exactamente un destino: reparación, venta, compra, compra directa, gasto de reparación o gasto operativo | `CHECK` de exactamente un destino y validación del mismo taller y organización que el pago. Permite pagos parciales y repartidos. La suma confirmada debe corresponder al pago; servicios transaccionales validan saldo, dirección y pertenencia al tenant. |
 | `payment_methods` | tenant, código, etiqueta, activo, referencia de cuenta | configura sólo efectivo, Yape, Plin y transferencia. El registro es manual: no hay POS, pasarela, API bancaria ni secreto de proveedor. |
 
 La anulación de un pago registrado incorrectamente conserva el pago y sus asignaciones, cambia su estado a `voided` y registra motivo, responsable y fecha en `audit_logs` (`payment.voided`) dentro de la misma transacción. El saldo considera únicamente asignaciones confirmadas. No representa una devolución real de dinero ni crea un ingreso; esa operación requiere un flujo separado. El servicio reutilizable exige que el módulo llamante valide al administrador y bloquee previamente los documentos afectados en el mismo orden que al registrar pagos.

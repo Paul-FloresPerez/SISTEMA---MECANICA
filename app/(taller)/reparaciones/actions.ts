@@ -1,7 +1,7 @@
 'use server';
 import { revalidatePath } from 'next/cache';
 import { receiveDirectPurchase, type DirectPurchaseInput } from '@/src/purchases/service';
-import { createRepair, updateRepair, addRepairPart, setRepairPrice, type RepairPriceInput, type RepairInput, type RepairUpdate, type RepairPartInput } from '@/src/repairs/service';
+import { createRepair, updateRepair, addRepairPart, setRepairPrice, collectRepairPayment, type RepairPaymentInput, type RepairPriceInput, type RepairInput, type RepairUpdate, type RepairPartInput } from '@/src/repairs/service';
 export async function createRepairAction(input: RepairInput) {
   try { const order = await createRepair(input); revalidatePath('/reparaciones'); return {id:order.id,error:''}; }
   catch (error) { console.error('Error al recibir motocicleta.'); return {id:'',error:'No se pudo registrar la orden. Comprueba los datos, tus permisos y que la solicitud no se haya registrado antes.'}; }
@@ -32,5 +32,10 @@ export async function receiveDirectPurchaseAction(input:DirectPurchaseInput) {
 
 export async function setRepairPriceAction(input:RepairPriceInput) {
   try { await setRepairPrice(input); revalidatePath('/reparaciones'); revalidatePath(`/reparaciones/${input.id}`); return {error:''}; }
-  catch(error) { const message=error instanceof Error ? error.message : ''; if(message.startsWith('La orden fue actualizada') || message==='La orden no admite cambios de precio.' || message==='El precio no ha cambiado.' || message==='Indica el motivo del cambio de precio.' || message==='Comprueba el importe y el motivo.') return {error:message}; return {error:'No se pudo guardar el precio. Comprueba los datos y tus permisos.'}; }
+  catch(error) { const message=error instanceof Error ? error.message : ''; if(message.startsWith('La orden fue actualizada') || message==='La orden no admite cambios de precio.' || message==='El precio no ha cambiado.' || message==='Indica el motivo del cambio de precio.' || message==='Comprueba el importe y el motivo.' || message==='El precio no puede ser inferior a los cobros confirmados.') return {error:message}; return {error:'No se pudo guardar el precio. Comprueba los datos y tus permisos.'}; }
+}
+
+export async function collectRepairPaymentAction(input:RepairPaymentInput) {
+  try {await collectRepairPayment(input);revalidatePath('/reparaciones');revalidatePath(`/reparaciones/${input.orderId}`);return {error:''};}
+  catch(error) {const message=error instanceof Error ? error.message : '';if(message.startsWith('La orden fue actualizada') || message==='La orden no admite cobros.' || message==='Esta solicitud de cobro ya fue registrada.' || message==='El cobro excede el saldo pendiente.' || message==='La fecha del cobro no puede ser futura.' || message==='Comprueba los datos del cobro.') return {error:message};return {error:'No se pudo registrar el cobro. Comprueba los datos y tus permisos.'};}
 }

@@ -162,6 +162,8 @@ Las migraciones `0007` y `0008` refuerzan las claves compuestas entre organizaci
 
 Las compras directas de repuestos se registran desde la orden por administrador o jefe de taller, con partida `repair_direct` y un gasto de reparación vinculado de forma única. El costo histórico de la reparación es el importe de ese gasto; la partida conserva la cantidad y el costo unitario de la compra y no debe sumarse nuevamente al calcular rentabilidad. El importe se redondea a centavos una vez por partida. Los pagos y saldos corresponden al documento de compra y no son costos adicionales. Estas compras no crean movimientos de inventario ni gastos operativos. Las devoluciones de mercadería y anulaciones administrativas de compras que contengan partidas directas están bloqueadas hasta contar con procedimientos específicos.
 
+Los adelantos y cobros de reparación se registran como `payments` confirmados de dirección `inbound` con una asignación exclusiva a la orden. El importe recibido se calcula sumando sus asignaciones confirmadas; si el precio sigue en `NULL`, el saldo y el estado financiero permanecen por definir. Con precio definido se rechazan sobrepagos y un precio inferior a los cobros confirmados. Cobro y precio bloquean y revisan la misma orden, incrementan su revisión y registran auditoría en su transacción. Un servicio con precio cero es gratuito; no admite cobros positivos. No se crea ninguna venta ni se registra un segundo ingreso por la asignación. Las anulaciones y devoluciones de dinero están pendientes.
+
 ### Ventas, compras y gastos
 
 | Tabla | Campos esenciales | Reglas |

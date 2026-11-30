@@ -1,7 +1,7 @@
 import 'server-only';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { dbQuery, dbTx } from '../db/client';
-import { customers, motorcycles, repairOrders, repairStatusHistory, documentSequences, memberships, users, auditLogs, repairLines, inventoryBalances, inventoryMovements, products, stockLocations, purchaseLines, purchases, repairExpenses } from '../db/schema';
+import { customers, motorcycles, repairOrders, repairStatusHistory, documentSequences, memberships, users, auditLogs, repairLines, inventoryBalances, inventoryMovements, products, stockLocations, purchaseLines, purchases, repairExpenses, payments, paymentAllocations } from '../db/schema';
 import { requirePermission } from '../auth/authorization';
 import { hasPermission } from '../auth/permissions';
 import { lockActor } from '../auth/transaction-authorization';
@@ -17,20 +17,38 @@ function validate(input: RepairInput) {
   if (!input || typeof input !== 'object' || !['requestId','customerId','motorcycleId','problem','mileage','mechanicId','estimatedDelivery'].every(k => typeof input[k as keyof RepairInput] === 'string')) throw new Error('Datos inválidos.');
   if (![input.requestId,input.customerId,input.motorcycleId].every(v => uuid.test(v)) || (input.mechanicId && !uuid.test(input.mechanicId)) || input.problem.trim().length < 5 || input.problem.trim().length > 4000 || (input.mileage && (!/^\d{1,10}$/.test(input.mileage) || Number(input.mileage) > 2147483647)) || (input.estimatedDelivery && !validDate(input.estimatedDelivery))) throw new Error('Comprueba los datos de la orden.');
 }
+const receivedExpression = sql<string>`coalesce((select sum(a.amount) from payment_allocations a join payments p on p.id=a.payment_id where a.repair_order_id=repair_orders.id and p.organization_id=repair_orders.organization_id and p.workshop_id=repair_orders.workshop_id and p.direction='inbound' and p.status='confirmed'),0)::text`;
+const moneyPattern = /^(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?$/;
+function cents(value:string) { const [whole,fraction='']=value.split('.'); return BigInt(whole)*100n+BigInt(fraction.padEnd(2,'0')); }
+function formatCents(value:bigint) { return `${value/100n}.${(value%100n).toString().padStart(2,'0')}`; }
+function withFinancials<T extends {quotedTotal?:string|null; received?:string}>(row:T): T & {balance?:string|null; financialStatus?:string} {
+  if (!('quotedTotal' in row)) return row;
+  const paid=cents(row.received ?? '0'), price=row.quotedTotal==null ? null : cents(row.quotedTotal);
+  const balance=price===null ? null : formatCents(price-paid);
+  const financialStatus=price===null ? 'undefined' : price===0n ? 'free' : paid===0n ? 'pending' : paid<price ? 'partial' : 'paid';
+  return {...row,received:formatCents(paid),balance,financialStatus};
+}
+type Tx = Parameters<Parameters<typeof dbTx.transaction>[0]>[0];
+async function confirmedRepairReceipts(tx:Tx,actor:Actor,orderId:string) {
+  const [result]=await tx.select({amount:sql<string>`coalesce(sum(${paymentAllocations.amount}),0)::text`}).from(paymentAllocations).innerJoin(payments,eq(payments.id,paymentAllocations.paymentId)).where(and(eq(paymentAllocations.repairOrderId,orderId),eq(payments.organizationId,actor.organizationId),eq(payments.workshopId,actor.workshopId),eq(payments.direction,'inbound'),eq(payments.status,'confirmed')));
+  return cents(result.amount);
+}
 export async function listRepairs() { return listRepairsForSession(await requirePermission('repairs:read')); }
 export async function listRepairsForSession(actor: Actor) {
   if (actor.mustChangePassword || !hasPermission(actor.role, 'repairs:read')) throw new Error('Sin autorización.');
-  return dbQuery.select({ id: repairOrders.id, code: repairOrders.code, customer: repairOrders.customerNameSnapshot, motorcycle: repairOrders.motorcycleSnapshot, plate: repairOrders.plateSnapshot, problem: repairOrders.reportedProblem, status: repairOrders.status, createdAt: repairOrders.createdAt, estimatedDelivery: repairOrders.estimatedDeliveryDate, mechanic: repairOrders.mechanicName, mileage: repairOrders.mileageAtEntry, ...(hasPermission(actor.role,'repairs:price:read') ? {quotedTotal:repairOrders.quotedTotal} : {}) }).from(repairOrders).where(and(eq(repairOrders.organizationId, actor.organizationId), eq(repairOrders.workshopId, actor.workshopId))).orderBy(desc(repairOrders.createdAt));
+  const rows = await dbQuery.select({ id: repairOrders.id, code: repairOrders.code, customer: repairOrders.customerNameSnapshot, motorcycle: repairOrders.motorcycleSnapshot, plate: repairOrders.plateSnapshot, problem: repairOrders.reportedProblem, status: repairOrders.status, createdAt: repairOrders.createdAt, estimatedDelivery: repairOrders.estimatedDeliveryDate, mechanic: repairOrders.mechanicName, mileage: repairOrders.mileageAtEntry, ...(hasPermission(actor.role,'repairs:price:read') ? {quotedTotal:repairOrders.quotedTotal,received:receivedExpression} : {}) }).from(repairOrders).where(and(eq(repairOrders.organizationId, actor.organizationId), eq(repairOrders.workshopId, actor.workshopId))).orderBy(desc(repairOrders.createdAt));
+  return rows.map(withFinancials);
 }
 export async function getRepair(id: string) {
   const actor = await requirePermission('repairs:read');
   if (!uuid.test(id)) return null;
-  const [order] = await dbQuery.select({ id: repairOrders.id, code: repairOrders.code, customer: repairOrders.customerNameSnapshot, motorcycle: repairOrders.motorcycleSnapshot, plate: repairOrders.plateSnapshot, problem: repairOrders.reportedProblem, status: repairOrders.status, createdAt: repairOrders.createdAt, estimatedDelivery: repairOrders.estimatedDeliveryDate, mechanic: repairOrders.mechanicName, mileage: repairOrders.mileageAtEntry, diagnosis: repairOrders.diagnosisNotes, revision: repairOrders.revision, ...(hasPermission(actor.role,'repairs:price:read') ? {quotedTotal:repairOrders.quotedTotal} : {}) }).from(repairOrders).where(and(eq(repairOrders.id,id),eq(repairOrders.organizationId,actor.organizationId),eq(repairOrders.workshopId,actor.workshopId))).limit(1);
+  const [order] = await dbQuery.select({ id: repairOrders.id, code: repairOrders.code, customer: repairOrders.customerNameSnapshot, motorcycle: repairOrders.motorcycleSnapshot, plate: repairOrders.plateSnapshot, problem: repairOrders.reportedProblem, status: repairOrders.status, createdAt: repairOrders.createdAt, estimatedDelivery: repairOrders.estimatedDeliveryDate, mechanic: repairOrders.mechanicName, mileage: repairOrders.mileageAtEntry, diagnosis: repairOrders.diagnosisNotes, revision: repairOrders.revision, ...(hasPermission(actor.role,'repairs:price:read') ? {quotedTotal:repairOrders.quotedTotal,received:receivedExpression} : {}) }).from(repairOrders).where(and(eq(repairOrders.id,id),eq(repairOrders.organizationId,actor.organizationId),eq(repairOrders.workshopId,actor.workshopId))).limit(1);
   if (!order) return null;
   const history = await dbQuery.select({id:repairStatusHistory.id, previousStatus:repairStatusHistory.previousStatus, nextStatus:repairStatusHistory.nextStatus, note:repairStatusHistory.note, createdAt:repairStatusHistory.createdAt, actor:users.fullName}).from(repairStatusHistory).leftJoin(users,eq(users.id,repairStatusHistory.changedBy)).where(eq(repairStatusHistory.repairOrderId,order.id)).orderBy(desc(repairStatusHistory.createdAt),desc(repairStatusHistory.id));
   const parts = await listRepairPartsForSession(actor, order.id);
   const directParts = await listDirectRepairPartsForSession(actor,order.id);
-  return { ...order, history, parts, directParts };
+  const paymentHistory = hasPermission(actor.role,'payments:read') ? await dbQuery.select({id:payments.id,amount:paymentAllocations.amount,method:payments.method,paidOn:sql<string>`to_char(${payments.paidAt} at time zone 'America/Lima','YYYY-MM-DD')`,reference:payments.externalReference,notes:payments.note,actor:users.fullName}).from(paymentAllocations).innerJoin(payments,eq(payments.id,paymentAllocations.paymentId)).leftJoin(users,eq(users.id,payments.createdBy)).where(and(eq(paymentAllocations.repairOrderId,order.id),eq(payments.organizationId,actor.organizationId),eq(payments.workshopId,actor.workshopId),eq(payments.direction,'inbound'),eq(payments.status,'confirmed'))).orderBy(desc(payments.paidAt),desc(payments.createdAt)) : undefined;
+  return { ...withFinancials(order), history, parts, directParts, ...(paymentHistory ? {paymentHistory} : {}) };
 }
 export async function repairMechanics() {
   const actor = await requirePermission('repairs:write');
@@ -158,10 +176,36 @@ export async function setRepairPriceForSession(actor:Actor,input:RepairPriceInpu
     if(!order) throw new Error('Orden no encontrada.');
     if(order.revision!==input.revision) throw new Error('La orden fue actualizada por otra persona. Actualiza la página y vuelve a intentarlo.');
     if(!['received','diagnosis','in_progress','waiting_parts','ready'].includes(order.status)) throw new Error('La orden no admite cambios de precio.');
+    if(cents(amount)<await confirmedRepairReceipts(tx,actor,order.id)) throw new Error('El precio no puede ser inferior a los cobros confirmados.');
     if(order.price===amount) throw new Error('El precio no ha cambiado.');
     if(order.price!==null && !input.reason.trim()) throw new Error('Indica el motivo del cambio de precio.');
     await tx.update(repairOrders).set({quotedTotal:amount,revision:order.revision+1,updatedAt:new Date()}).where(and(eq(repairOrders.id,order.id),eq(repairOrders.revision,order.revision)));
     await tx.insert(auditLogs).values({organizationId:actor.organizationId,workshopId:actor.workshopId,actorUserId:actor.userId,action:'repair.price_changed',entityType:'repair_order',entityId:order.id,metadata:{previousAmount:order.price,newAmount:amount,reason:input.reason.trim()||null}});
     return {revision:order.revision+1};
+  });
+}
+
+export type RepairPaymentInput = {requestId:string;orderId:string;revision:number;amount:string;method:'cash'|'yape'|'plin'|'bank_transfer';paidOn:string;reference:string;notes:string};
+export async function collectRepairPayment(input:RepairPaymentInput) { return collectRepairPaymentForSession(await requirePermission('payments:write'),input); }
+export async function collectRepairPaymentForSession(actor:Actor,input:RepairPaymentInput) {
+  if(!input || typeof input!=='object' || !['requestId','orderId','amount','method','paidOn','reference','notes'].every(k=>typeof input[k as keyof RepairPaymentInput]==='string') || !uuid.test(input.requestId) || !uuid.test(input.orderId) || !Number.isSafeInteger(input.revision) || input.revision<0 || !moneyPattern.test(input.amount) || cents(input.amount)<=0n || !['cash','yape','plin','bank_transfer'].includes(input.method) || !validDate(input.paidOn) || input.reference.length>160 || input.notes.length>2000) throw new Error('Comprueba los datos del cobro.');
+  const today=new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Lima',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+  if(input.paidOn>today) throw new Error('La fecha del cobro no puede ser futura.');
+  return dbTx.transaction(async tx=>{
+    await lockActor(tx,actor,'payments:write');
+    const [order]=await tx.select({id:repairOrders.id,status:repairOrders.status,revision:repairOrders.revision,price:repairOrders.quotedTotal}).from(repairOrders).where(and(eq(repairOrders.id,input.orderId),eq(repairOrders.organizationId,actor.organizationId),eq(repairOrders.workshopId,actor.workshopId))).for('update');
+    if(!order) throw new Error('Orden no encontrada.');
+    if(order.revision!==input.revision) throw new Error('La orden fue actualizada por otra persona. Actualiza la página y vuelve a intentarlo.');
+    if(!['received','diagnosis','in_progress','waiting_parts','ready'].includes(order.status)) throw new Error('La orden no admite cobros.');
+    const [duplicate]=await tx.select({id:payments.id}).from(payments).where(and(eq(payments.workshopId,actor.workshopId),eq(payments.idempotencyKey,input.requestId))).limit(1);
+    if(duplicate) throw new Error('Esta solicitud de cobro ya fue registrada.');
+    const paid=await confirmedRepairReceipts(tx,actor,order.id), amount=cents(input.amount);
+    if(paid+amount>99_999_999_999_999n) throw new Error('El total de cobros excede el límite permitido.');
+    if(order.price!==null && paid+amount>cents(order.price)) throw new Error('El cobro excede el saldo pendiente.');
+    const [payment]=await tx.insert(payments).values({organizationId:actor.organizationId,workshopId:actor.workshopId,direction:'inbound',method:input.method,amount:formatCents(amount),paidAt:new Date(`${input.paidOn}T12:00:00-05:00`),externalReference:input.reference.trim()||null,note:input.notes.trim()||null,status:'confirmed',idempotencyKey:input.requestId,createdBy:actor.userId}).returning({id:payments.id});
+    await tx.insert(paymentAllocations).values({paymentId:payment.id,repairOrderId:order.id,amount:formatCents(amount)});
+    await tx.update(repairOrders).set({revision:order.revision+1,updatedAt:new Date()}).where(and(eq(repairOrders.id,order.id),eq(repairOrders.revision,order.revision)));
+    await tx.insert(auditLogs).values({organizationId:actor.organizationId,workshopId:actor.workshopId,actorUserId:actor.userId,action:'repair.payment_received',entityType:'payment',entityId:payment.id,metadata:{repairOrderId:order.id}});
+    return {id:payment.id};
   });
 }

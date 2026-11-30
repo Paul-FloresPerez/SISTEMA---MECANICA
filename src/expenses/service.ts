@@ -65,14 +65,14 @@ async function insertPayment(tx: Tx, actor: Actor, expenseId: string, input: Pay
 export async function payExpense(id: string, input: PaymentInput) { return payExpenseForSession(await requirePermission('purchases:write'), id, input); }
 export async function payExpenseForSession(actor: Actor, id: string, input: PaymentInput) {
   if (typeof id !== 'string' || !uuid.test(id)) throw new Error('Gasto no encontrado.'); validPayment(input);
-  return dbTx.transaction(async tx => { await lockActor(tx, actor); return insertPayment(tx, actor, id, input); });
+  return dbTx.transaction(async tx => { await lockActor(tx, actor, 'purchases:write'); return insertPayment(tx, actor, id, input); });
 }
 function validateReason(reason: string) { if (typeof reason !== 'string' || !reason.trim() || reason.trim().length > 2000) throw new Error('Indica un motivo de anulación de hasta 2000 caracteres.'); }
 export async function voidExpensePayment(id: string, paymentId: string, reason: string) { return voidExpensePaymentForSession(await requirePermission('settings:manage'), id, paymentId, reason); }
 export async function voidExpensePaymentForSession(actor: Actor, id: string, paymentId: string, reason: string) {
   if (typeof id !== 'string' || !uuid.test(id) || typeof paymentId !== 'string' || !uuid.test(paymentId)) throw new Error('Pago no encontrado.'); validateReason(reason);
   return dbTx.transaction(async tx => {
-    await lockActor(tx, actor, true);
+    await lockActor(tx, actor, 'purchases:write', true);
     const [expense] = await tx.select({ amount: operatingExpenses.amount, status: operatingExpenses.status }).from(operatingExpenses).where(and(eq(operatingExpenses.id, id), eq(operatingExpenses.organizationId, actor.organizationId), eq(operatingExpenses.workshopId, actor.workshopId))).for('update');
     if (!expense || !['pending','partially_paid','paid'].includes(expense.status)) throw new Error('Gasto no encontrado o anulado.');
     const allocations = await tx.select({ expenseId: paymentAllocations.operatingExpenseId }).from(paymentAllocations).innerJoin(payments, eq(payments.id, paymentAllocations.paymentId)).where(and(eq(payments.id, paymentId), eq(payments.organizationId, actor.organizationId), eq(payments.workshopId, actor.workshopId), eq(payments.direction, 'outbound')));
@@ -88,7 +88,7 @@ export async function voidExpense(id: string, reason: string) { return voidExpen
 export async function voidExpenseForSession(actor: Actor, id: string, reason: string) {
   if (typeof id !== 'string' || !uuid.test(id)) throw new Error('Gasto no encontrado.'); validateReason(reason);
   return dbTx.transaction(async tx => {
-    await lockActor(tx, actor, true);
+    await lockActor(tx, actor, 'purchases:write', true);
     const [expense] = await tx.select({ id: operatingExpenses.id, status: operatingExpenses.status }).from(operatingExpenses).where(and(eq(operatingExpenses.id, id), eq(operatingExpenses.organizationId, actor.organizationId), eq(operatingExpenses.workshopId, actor.workshopId))).for('update');
     if (!expense || !['pending','partially_paid','paid'].includes(expense.status)) throw new Error('Gasto no encontrado o ya anulado.');
     const [confirmed] = await tx.select({ id: payments.id }).from(paymentAllocations).innerJoin(payments, eq(payments.id, paymentAllocations.paymentId)).where(and(eq(paymentAllocations.operatingExpenseId, id), eq(payments.organizationId, actor.organizationId), eq(payments.workshopId, actor.workshopId), eq(payments.status, 'confirmed'))).limit(1);
@@ -101,7 +101,7 @@ export async function createExpense(input: ExpenseInput) { return createExpenseF
 export async function createExpenseForSession(actor: Actor, input: ExpenseInput) {
   if (!input || typeof input !== 'object' || typeof input.requestId !== 'string' || !uuid.test(input.requestId) || typeof input.category !== 'string' || !input.category.trim() || input.category.trim().length > 120 || typeof input.description !== 'string' || !input.description.trim() || input.description.trim().length > 240 || typeof input.payee !== 'string' || input.payee.trim().length > 160 || typeof input.amount !== 'string' || !money.test(input.amount) || cents(input.amount) <= 0n || typeof input.incurredOn !== 'string' || !validDate(input.incurredOn) || typeof input.notes !== 'string' || input.notes.length > 2000) throw new Error('Comprueba los datos del gasto.');
   return dbTx.transaction(async tx => {
-    await lockActor(tx, actor);
+    await lockActor(tx, actor, 'purchases:write');
     const [duplicate] = await tx.select({ id: operatingExpenses.id }).from(operatingExpenses).where(and(eq(operatingExpenses.id, input.requestId), eq(operatingExpenses.organizationId, actor.organizationId), eq(operatingExpenses.workshopId, actor.workshopId))).limit(1);
     if (duplicate) throw new Error('Esta solicitud de gasto ya fue registrada. Revisa el historial.');
     const [expense] = await tx.insert(operatingExpenses).values({ id: input.requestId, organizationId: actor.organizationId, workshopId: actor.workshopId, category: input.category.trim(), description: input.description.trim(), payee: input.payee.trim() || null, amount: input.amount, incurredOn: input.incurredOn, notes: input.notes.trim() || null, status: 'pending', createdBy: actor.userId }).returning({ id: operatingExpenses.id });

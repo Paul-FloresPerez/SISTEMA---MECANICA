@@ -57,7 +57,7 @@ export async function payPurchase(purchaseId: string, input: PaymentInput) { ret
 export async function payPurchaseForSession(actor: Actor, purchaseId: string, input: PaymentInput) {
   if (typeof purchaseId !== 'string' || !uuid.test(purchaseId)) throw new Error('Compra recibida no encontrada.');
   validatePayment(input);
-  return dbTx.transaction(async tx => { await lockActor(tx, actor); return insertPayment(tx, actor, purchaseId, input); });
+  return dbTx.transaction(async tx => { await lockActor(tx, actor, 'purchases:write'); return insertPayment(tx, actor, purchaseId, input); });
 }
 
 async function purchaseAmounts(tx: Tx, actor: Actor, purchaseId: string) {
@@ -70,7 +70,7 @@ export async function refundPurchaseForSession(actor: Actor, purchaseId: string,
   if (typeof purchaseId !== 'string' || !uuid.test(purchaseId)) throw new Error('Compra recibida no encontrada.');
   validatePayment(input);
   return dbTx.transaction(async tx => {
-    await lockActor(tx, actor, true);
+    await lockActor(tx, actor, 'purchases:write', true);
     const [purchase] = await tx.select({ total: purchases.total }).from(purchases).where(and(eq(purchases.id, purchaseId), eq(purchases.organizationId, actor.organizationId), eq(purchases.workshopId, actor.workshopId), eq(purchases.status, 'received'))).for('update');
     if (!purchase) throw new Error('Compra recibida no encontrada.');
     const [duplicate] = await tx.select({ id: payments.id }).from(payments).where(and(eq(payments.workshopId, actor.workshopId), eq(payments.idempotencyKey, input.requestId))).limit(1);
@@ -90,7 +90,7 @@ export async function voidPurchasePaymentForSession(actor: Actor, purchaseId: st
   if (typeof purchaseId !== 'string' || !uuid.test(purchaseId) || typeof paymentId !== 'string' || !uuid.test(paymentId)) throw new Error('Pago no encontrado.');
   if (typeof reason !== 'string' || !reason.trim() || reason.trim().length > 2000) throw new Error('Indica un motivo de anulación de hasta 2000 caracteres.');
   return dbTx.transaction(async tx => {
-    await lockActor(tx, actor, true);
+    await lockActor(tx, actor, 'purchases:write', true);
     const [purchase] = await tx.select({ id: purchases.id, total: purchases.total }).from(purchases).where(and(eq(purchases.id, purchaseId), eq(purchases.organizationId, actor.organizationId), eq(purchases.workshopId, actor.workshopId), eq(purchases.status, 'received'))).for('update');
     if (!purchase) throw new Error('Compra recibida no encontrada.');
     const allocations = await tx.select({ purchaseId: paymentAllocations.purchaseId, direction: payments.direction, amount: paymentAllocations.amount, status: payments.status }).from(paymentAllocations).innerJoin(payments, eq(payments.id, paymentAllocations.paymentId)).where(and(eq(payments.id, paymentId), eq(payments.organizationId, actor.organizationId), eq(payments.workshopId, actor.workshopId)));
@@ -108,7 +108,7 @@ export async function voidPurchaseForSession(actor: Actor, purchaseId: string, r
   if (typeof purchaseId !== 'string' || !uuid.test(purchaseId)) throw new Error('Compra recibida no encontrada.');
   if (typeof reason !== 'string' || !reason.trim() || reason.trim().length > 2000) throw new Error('Indica un motivo de anulación de hasta 2000 caracteres.');
   return dbTx.transaction(async tx => {
-    await lockActor(tx, actor, true);
+    await lockActor(tx, actor, 'purchases:write', true);
     const [purchase] = await tx.select({ id: purchases.id, status: purchases.status }).from(purchases).where(and(eq(purchases.id, purchaseId), eq(purchases.organizationId, actor.organizationId), eq(purchases.workshopId, actor.workshopId))).for('update');
     if (!purchase || purchase.status !== 'received') throw new Error('Compra recibida no encontrada o ya anulada.');
     const [payment] = await tx.select({ id: payments.id }).from(paymentAllocations).innerJoin(payments, eq(payments.id, paymentAllocations.paymentId)).where(and(eq(paymentAllocations.purchaseId, purchaseId), eq(payments.organizationId, actor.organizationId), eq(payments.workshopId, actor.workshopId), eq(payments.status, 'confirmed'))).limit(1);
@@ -134,7 +134,7 @@ export async function returnPurchaseForSession(actor: Actor, purchaseId: string,
     ids.add(line.lineId);
   }
   return dbTx.transaction(async tx => {
-    await lockActor(tx, actor, true);
+    await lockActor(tx, actor, 'purchases:write', true);
     const [purchase] = await tx.select({ id: purchases.id }).from(purchases).where(and(eq(purchases.id, purchaseId), eq(purchases.organizationId, actor.organizationId), eq(purchases.workshopId, actor.workshopId), eq(purchases.status, 'received'))).for('update');
     if (!purchase) throw new Error('Compra recibida no encontrada.');
     const [previous] = await tx.select({ id: purchaseReturns.id }).from(purchaseReturns).where(eq(purchaseReturns.id, input.requestId));
@@ -213,7 +213,7 @@ export async function receivePurchaseForSession(actor: Actor, input: PurchaseInp
   if (cents === 0n && input.payment) throw new Error('La compra sin importe no requiere pago.');
   const total = moneyFromCents(cents), code = `CO-${input.requestId.replace(/-/g, '').toUpperCase()}`;
   return dbTx.transaction(async tx => {
-    await lockActor(tx, actor);
+    await lockActor(tx, actor, 'purchases:write');
     const [existing] = await tx.select({ id: purchases.id }).from(purchases).where(and(eq(purchases.id, input.requestId), eq(purchases.organizationId, actor.organizationId), eq(purchases.workshopId, actor.workshopId))).limit(1);
     if (existing) throw new Error('Esta solicitud ya fue registrada. Revisa el historial antes de volver a intentarlo.');
     if (input.supplierId) {

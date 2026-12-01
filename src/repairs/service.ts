@@ -6,7 +6,7 @@ import { customers, motorcycles, repairOrders, repairStatusHistory, documentSequ
 import { requirePermission } from '../auth/authorization';
 import { hasPermission } from '../auth/permissions';
 import { lockActor } from '../auth/transaction-authorization';
-import { applyInventoryMovement } from '../inventory/engine';
+import { applyInventoryMovement, reverseRepairConsumption } from '../inventory/engine';
 import { voidPaymentInTransaction } from '../payments/void';
 import type { getSession } from '../auth/session';
 import { allowedTransitions, repairStatuses, type OperationalStatus } from './policy';
@@ -127,9 +127,10 @@ export type RepairPartInput = { requestId:string; orderId:string; revision:numbe
 const partQuantity = /^(?:0|[1-9]\d{0,10})(?:\.\d{1,3})?$/;
 export async function listRepairPartsForSession(actor:Actor, orderId:string) {
   if (actor.mustChangePassword || !hasPermission(actor.role,'repairs:read') || !uuid.test(orderId)) throw new Error('Sin autorización.');
-  const base = { id:repairLines.id, source:repairLines.source, name:repairLines.nameSnapshot, sku:repairLines.skuSnapshot, quantity:repairLines.quantity, notes:repairLines.notes, createdAt:repairLines.createdAt, location:stockLocations.name };
+  const reversalActor=alias(users,'part_reversal_actor');
+  const base = { reversedAt:auditLogs.createdAt, reversalReason:sql<string|null>`${auditLogs.metadata}->>'reason'`, reversedBy:reversalActor.fullName, id:repairLines.id, source:repairLines.source, name:repairLines.nameSnapshot, sku:repairLines.skuSnapshot, quantity:repairLines.quantity, notes:repairLines.notes, createdAt:repairLines.createdAt, location:stockLocations.name };
   const scope = and(eq(repairOrders.id,orderId),eq(repairOrders.organizationId,actor.organizationId),eq(repairOrders.workshopId,actor.workshopId));
-  const makeQuery = (withCosts:boolean) => dbQuery.select(withCosts ? {...base, unitCost:inventoryMovements.unitCostApplied, totalCost:inventoryMovements.totalCostApplied} : base).from(repairLines).innerJoin(repairOrders,eq(repairOrders.id,repairLines.repairOrderId)).leftJoin(inventoryMovements,and(eq(inventoryMovements.id,repairLines.inventoryMovementId),eq(inventoryMovements.organizationId,actor.organizationId),eq(inventoryMovements.workshopId,actor.workshopId))).leftJoin(stockLocations,eq(stockLocations.id,inventoryMovements.stockLocationId)).where(scope).orderBy(desc(repairLines.createdAt));
+  const makeQuery = (withCosts:boolean) => dbQuery.select(withCosts ? {...base, unitCost:inventoryMovements.unitCostApplied, totalCost:inventoryMovements.totalCostApplied, activeCost:sql<string|null>`case when ${auditLogs.id} is not null then '0.00' else ${inventoryMovements.totalCostApplied}::text end`} : base).from(repairLines).innerJoin(repairOrders,eq(repairOrders.id,repairLines.repairOrderId)).leftJoin(inventoryMovements,and(eq(inventoryMovements.id,repairLines.inventoryMovementId),eq(inventoryMovements.organizationId,actor.organizationId),eq(inventoryMovements.workshopId,actor.workshopId))).leftJoin(stockLocations,eq(stockLocations.id,inventoryMovements.stockLocationId)).leftJoin(auditLogs,and(eq(auditLogs.entityId,repairLines.id),eq(auditLogs.entityType,'repair_line'),eq(auditLogs.action,'repair.part_reversed'),eq(auditLogs.organizationId,actor.organizationId),eq(auditLogs.workshopId,actor.workshopId))).leftJoin(reversalActor,eq(reversalActor.id,auditLogs.actorUserId)).where(scope).orderBy(desc(repairLines.createdAt));
   return makeQuery(actor.role === 'admin' || actor.role === 'workshop_manager');
 }
 export async function repairStockOptions() {
@@ -160,6 +161,27 @@ export async function addRepairPartForSession(actor:Actor,input:RepairPartInput)
     await tx.update(repairOrders).set({revision:order.revision+1,updatedAt:new Date()}).where(eq(repairOrders.id,order.id));
     await tx.insert(auditLogs).values({organizationId:actor.organizationId,workshopId:actor.workshopId,actorUserId:actor.userId,action:'repair.part_added',entityType:'repair_order',entityId:order.id,metadata:{lineId:input.requestId,source:input.source}});
     return {id:input.requestId};
+  });
+}
+
+export type ReverseRepairPartInput = {orderId:string;lineId:string;revision:number;reason:string};
+export async function reverseRepairPart(input:ReverseRepairPartInput) { return reverseRepairPartForSession(await requirePermission('settings:manage'),input); }
+export async function reverseRepairPartForSession(actor:Actor,input:ReverseRepairPartInput) {
+  if(!input || typeof input!=='object' || !uuid.test(input.orderId ?? '') || !uuid.test(input.lineId ?? '') || !Number.isSafeInteger(input.revision) || input.revision<0 || typeof input.reason!=='string' || !input.reason.trim() || input.reason.trim().length>2000) throw new Error('Indica un motivo de reversión de hasta 2000 caracteres.');
+  return dbTx.transaction(async tx=>{
+    await lockActor(tx,actor,'repairs:write',true);
+    const [order]=await tx.select({id:repairOrders.id,status:repairOrders.status,revision:repairOrders.revision}).from(repairOrders).where(and(eq(repairOrders.id,input.orderId),eq(repairOrders.organizationId,actor.organizationId),eq(repairOrders.workshopId,actor.workshopId))).for('update');
+    if(!order) throw new Error('Orden no encontrada.');
+    if(order.revision!==input.revision) throw new Error('La orden fue actualizada por otra persona. Actualiza la página y vuelve a intentarlo.');
+    if(!['received','diagnosis','in_progress','waiting_parts'].includes(order.status)) throw new Error('La orden no admite reversiones de repuestos.');
+    const [line]=await tx.select({id:repairLines.id,source:repairLines.source,movementId:repairLines.inventoryMovementId}).from(repairLines).where(and(eq(repairLines.id,input.lineId),eq(repairLines.repairOrderId,order.id))).for('update');
+    if(!line || !['inventory','customer'].includes(line.source)) throw new Error('Partida no encontrada.');
+    const [previous]=await tx.select({id:auditLogs.id}).from(auditLogs).where(and(eq(auditLogs.organizationId,actor.organizationId),eq(auditLogs.workshopId,actor.workshopId),eq(auditLogs.entityType,'repair_line'),eq(auditLogs.entityId,line.id),eq(auditLogs.action,'repair.part_reversed'))).limit(1);
+    if(previous) throw new Error('La partida ya fue revertida.');
+    if(line.source==='inventory') { if(!line.movementId) throw new Error('Movimiento de repuesto inválido.'); await reverseRepairConsumption(tx,actor,line.movementId,line.id); }
+    await tx.insert(auditLogs).values({organizationId:actor.organizationId,workshopId:actor.workshopId,actorUserId:actor.userId,action:'repair.part_reversed',entityType:'repair_line',entityId:line.id,metadata:{repairOrderId:order.id,reason:input.reason.trim(),source:line.source}});
+    await tx.update(repairOrders).set({revision:order.revision+1,updatedAt:new Date()}).where(eq(repairOrders.id,order.id));
+    return {revision:order.revision+1};
   });
 }
 

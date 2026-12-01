@@ -275,3 +275,10 @@ La migración posterior debe importar los datos demo una sola vez mediante un sc
 Una devolución efectiva al cliente es un pago confirmado `outbound` con una única asignación a la orden; no cambia el precio, el inventario ni las compras. Los cobros brutos son las asignaciones `inbound` confirmadas y las devoluciones son las `outbound` confirmadas. El importe neto recibido es la diferencia; el saldo pendiente es el precio acordado menos ese neto, o queda por definir si el precio es nulo. La entrega y el límite para nuevos cobros utilizan el neto.
 
 Solo un administrador puede devolver dinero o anular un movimiento financiero de reparación. No se devuelve más que el neto recibido; tampoco se anula un cobro si el neto quedaría negativo, ni una devolución si el neto resultante superaría el precio definido. El bloqueo y revisión de la orden serializan estas operaciones con cobros, precio y entrega; los registros y la auditoría se conservan. La anulación corrige un registro, no realiza una transferencia de dinero.
+
+
+### Reversión de repuestos de reparación
+
+La reversión completa se registra en auditoría sobre la partida original y conserva su motivo, responsable y fecha. El bloqueo de la orden y su revisión impiden registrar dos reversiones simultáneas. La partida revertida tiene costo activo cero; su costo histórico permanece visible solo para los roles autorizados. Las piezas del cliente no generan movimientos.
+
+Para piezas de almacén se crea un `void_reversal` vinculado por `reverses_movement_id` al consumo original. La cantidad y el costo total histórico se suman al saldo vigente, con cálculo decimal y recálculo del promedio ponderado. No se reconstruye el saldo anterior ni se alteran movimientos posteriores; el costo total histórico prevalece sobre multiplicar cantidad por costo unitario redondeado.

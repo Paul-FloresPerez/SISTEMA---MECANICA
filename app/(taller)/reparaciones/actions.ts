@@ -1,7 +1,7 @@
 'use server';
 import { revalidatePath } from 'next/cache';
 import { receiveDirectPurchase, type DirectPurchaseInput } from '@/src/purchases/service';
-import { createRepair, updateRepair, addRepairPart, setRepairPrice, collectRepairPayment, deliverRepair, voidRepairPayment, refundRepairPayment, type RepairRefundInput, type VoidRepairPaymentInput, type DeliverRepairInput, type RepairPaymentInput, type RepairPriceInput, type RepairInput, type RepairUpdate, type RepairPartInput } from '@/src/repairs/service';
+import { createRepair, updateRepair, addRepairPart, setRepairPrice, collectRepairPayment, deliverRepair, voidRepairPayment, refundRepairPayment, reverseRepairPart, type ReverseRepairPartInput, type RepairRefundInput, type VoidRepairPaymentInput, type DeliverRepairInput, type RepairPaymentInput, type RepairPriceInput, type RepairInput, type RepairUpdate, type RepairPartInput } from '@/src/repairs/service';
 export async function createRepairAction(input: RepairInput) {
   try { const order = await createRepair(input); revalidatePath('/reparaciones'); return {id:order.id,error:''}; }
   catch (error) { console.error('Error al recibir motocicleta.'); return {id:'',error:'No se pudo registrar la orden. Comprueba los datos, tus permisos y que la solicitud no se haya registrado antes.'}; }
@@ -53,4 +53,9 @@ export async function voidRepairPaymentAction(input:VoidRepairPaymentInput) {
 export async function refundRepairPaymentAction(input:RepairRefundInput) {
   try {await refundRepairPayment(input);revalidatePath('/reparaciones');revalidatePath(`/reparaciones/${input.orderId}`);return {error:''};}
   catch(error) {const message=error instanceof Error ? error.message : '';if(message.startsWith('La orden fue actualizada') || ['La orden no admite devoluciones.','Esta solicitud de devolución ya fue registrada.','La devolución excede el importe neto recibido.','La fecha de la devolución no puede ser futura.','Comprueba los datos y el motivo de la devolución.'].includes(message)) return {error:message};return {error:'No se pudo registrar la devolución. Comprueba los datos y tus permisos.'};}
+}
+
+export async function reverseRepairPartAction(input:ReverseRepairPartInput) {
+  try {await reverseRepairPart(input);revalidatePath('/reparaciones');revalidatePath(`/reparaciones/${input.orderId}`);revalidatePath('/inventario');return {error:''};}
+  catch(error) {const message=error instanceof Error ? error.message : '';if(message.startsWith('La orden fue actualizada') || ['La orden no admite reversiones de repuestos.','La partida ya fue revertida.','Indica un motivo de reversión de hasta 2000 caracteres.','El valor total excede el límite permitido.'].includes(message)) return {error:message};return {error:'No se pudo revertir el repuesto. Comprueba los datos y tus permisos.'};}
 }

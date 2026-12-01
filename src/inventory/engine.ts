@@ -110,3 +110,28 @@ export async function reversePurchaseReceipts(tx: Tx, scope: InventoryScope, ids
     }
   }
 }
+
+/** Restore the exact historical value of a repair consumption to the current balance. */
+export async function reverseRepairConsumption(tx:Tx,scope:InventoryScope,movementId:string,lineId:string) {
+  if(!uuid.test(movementId) || !uuid.test(lineId)) throw new Error('Movimiento de repuesto inválido.');
+  const [source]=await tx.select().from(inventoryMovements).where(and(eq(inventoryMovements.id,movementId),eq(inventoryMovements.organizationId,scope.organizationId),eq(inventoryMovements.workshopId,scope.workshopId),eq(inventoryMovements.movementType,'repair_consumption'),eq(inventoryMovements.referenceType,'repair_line'),eq(inventoryMovements.referenceId,lineId))).limit(1);
+  if(!source || !source.quantityDelta.startsWith('-') || source.reversesMovementId) throw new Error('Movimiento de repuesto inválido.');
+  const qty=source.quantityDelta.slice(1);
+  if(decimalUnits(qty,3)<=0n || decimalUnits(source.quantityBefore,3)-decimalUnits(qty,3)!==decimalUnits(source.quantityAfter,3) || decimalUnits(source.inventoryValueBefore,2)-decimalUnits(source.totalCostApplied,2)!==decimalUnits(source.inventoryValueAfter,2)) throw new Error('Movimiento de repuesto inválido.');
+  const [workshop]=await tx.select({id:workshops.id}).from(workshops).where(and(eq(workshops.id,scope.workshopId),eq(workshops.organizationId,scope.organizationId),eq(workshops.isActive,true))).for('update');
+  if(!workshop) throw new Error('Taller no encontrado.');
+  const [product]=await tx.select({id:products.id}).from(products).where(and(eq(products.id,source.productId),eq(products.organizationId,scope.organizationId),eq(products.workshopId,scope.workshopId))).for('update');
+  if(!product) throw new Error('Producto no encontrado.');
+  const key=and(eq(inventoryBalances.productId,source.productId),eq(inventoryBalances.stockLocationId,source.stockLocationId),eq(inventoryBalances.organizationId,scope.organizationId),eq(inventoryBalances.workshopId,scope.workshopId));
+  const [balance]=await tx.select().from(inventoryBalances).where(key).for('update');
+  if(!balance) throw new Error('No se encontró el saldo de inventario.');
+  const [existing]=await tx.select({id:inventoryMovements.id}).from(inventoryMovements).where(eq(inventoryMovements.reversesMovementId,source.id)).limit(1);
+  if(existing) throw new Error('La partida ya fue revertida.');
+  const [next]=await tx.select({quantity:sql<string>`(${balance.quantityOnHand}::numeric + ${qty}::numeric)::text`,value:sql<string>`(${balance.inventoryValue}::numeric + ${source.totalCostApplied}::numeric)::text`}).from(products).where(eq(products.id,product.id));
+  const quantity=decimalUnits(next.quantity,3),value=decimalUnits(next.value,2);
+  if(quantity>99999999999999n || value>99999999999999n) throw new Error('El valor total excede el límite permitido.');
+  const average=averageFromSnapshot(next.value,next.quantity);
+  if(decimalUnits(average,6)>999999999999999999n) throw new Error('El valor total excede el límite permitido.');
+  const [updated]=await tx.update(inventoryBalances).set({quantityOnHand:next.quantity,inventoryValue:next.value,averageUnitCost:average,version:sql`${inventoryBalances.version} + 1`,updatedAt:new Date()}).where(key).returning({version:inventoryBalances.version});
+  await tx.insert(inventoryMovements).values({organizationId:scope.organizationId,workshopId:scope.workshopId,productId:source.productId,stockLocationId:source.stockLocationId,movementType:'void_reversal',quantityDelta:qty,unitCostApplied:source.unitCostApplied,totalCostApplied:source.totalCostApplied,quantityBefore:balance.quantityOnHand,quantityAfter:next.quantity,inventoryValueBefore:balance.inventoryValue,inventoryValueAfter:next.value,reason:'Reversión de repuesto de reparación',referenceType:'repair_part_reversal',referenceId:lineId,reversesMovementId:source.id,balanceVersion:updated.version,createdBy:scope.userId});
+}

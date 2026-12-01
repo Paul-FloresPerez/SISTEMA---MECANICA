@@ -1,11 +1,13 @@
 import 'server-only';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { dbQuery, dbTx } from '../db/client';
 import { customers, motorcycles, repairOrders, repairStatusHistory, documentSequences, memberships, users, auditLogs, repairLines, inventoryBalances, inventoryMovements, products, stockLocations, purchaseLines, purchases, repairExpenses, payments, paymentAllocations } from '../db/schema';
 import { requirePermission } from '../auth/authorization';
 import { hasPermission } from '../auth/permissions';
 import { lockActor } from '../auth/transaction-authorization';
 import { applyInventoryMovement } from '../inventory/engine';
+import { voidPaymentInTransaction } from '../payments/void';
 import type { getSession } from '../auth/session';
 import { allowedTransitions, repairStatuses, type OperationalStatus } from './policy';
 
@@ -47,7 +49,8 @@ export async function getRepair(id: string) {
   const history = await dbQuery.select({id:repairStatusHistory.id, previousStatus:repairStatusHistory.previousStatus, nextStatus:repairStatusHistory.nextStatus, note:repairStatusHistory.note, createdAt:repairStatusHistory.createdAt, actor:users.fullName}).from(repairStatusHistory).leftJoin(users,eq(users.id,repairStatusHistory.changedBy)).where(eq(repairStatusHistory.repairOrderId,order.id)).orderBy(desc(repairStatusHistory.createdAt),desc(repairStatusHistory.id));
   const parts = await listRepairPartsForSession(actor, order.id);
   const directParts = await listDirectRepairPartsForSession(actor,order.id);
-  const paymentHistory = hasPermission(actor.role,'payments:read') ? await dbQuery.select({id:payments.id,amount:paymentAllocations.amount,method:payments.method,paidOn:sql<string>`to_char(${payments.paidAt} at time zone 'America/Lima','YYYY-MM-DD')`,reference:payments.externalReference,notes:payments.note,actor:users.fullName}).from(paymentAllocations).innerJoin(payments,eq(payments.id,paymentAllocations.paymentId)).leftJoin(users,eq(users.id,payments.createdBy)).where(and(eq(paymentAllocations.repairOrderId,order.id),eq(payments.organizationId,actor.organizationId),eq(payments.workshopId,actor.workshopId),eq(payments.direction,'inbound'),eq(payments.status,'confirmed'))).orderBy(desc(payments.paidAt),desc(payments.createdAt)) : undefined;
+  const voidActor=alias(users,'void_actor');
+  const paymentHistory = hasPermission(actor.role,'payments:read') ? await dbQuery.select({id:payments.id,amount:paymentAllocations.amount,method:payments.method,status:payments.status,paidOn:sql<string>`to_char(${payments.paidAt} at time zone 'America/Lima','YYYY-MM-DD')`,reference:payments.externalReference,notes:payments.note,actor:users.fullName,voidReason:sql<string|null>`${auditLogs.metadata}->>'reason'`,voidedAt:sql<string|null>`to_char(${auditLogs.createdAt} at time zone 'America/Lima','YYYY-MM-DD HH24:MI')`,voidedBy:voidActor.fullName}).from(paymentAllocations).innerJoin(payments,eq(payments.id,paymentAllocations.paymentId)).leftJoin(users,eq(users.id,payments.createdBy)).leftJoin(auditLogs,and(eq(auditLogs.entityId,payments.id),eq(auditLogs.entityType,'payment'),eq(auditLogs.action,'payment.voided'),eq(auditLogs.organizationId,actor.organizationId),eq(auditLogs.workshopId,actor.workshopId))).leftJoin(voidActor,eq(voidActor.id,auditLogs.actorUserId)).where(and(eq(paymentAllocations.repairOrderId,order.id),eq(payments.organizationId,actor.organizationId),eq(payments.workshopId,actor.workshopId),eq(payments.direction,'inbound'),inArray(payments.status,['confirmed','voided']))).orderBy(desc(payments.paidAt),desc(payments.createdAt)) : undefined;
   return { ...withFinancials(order), history, parts, directParts, ...(paymentHistory ? {paymentHistory} : {}) };
 }
 export async function repairMechanics() {
@@ -226,6 +229,26 @@ export async function deliverRepairForSession(actor:Actor,input:DeliverRepairInp
     await tx.update(repairOrders).set({status:'delivered',deliveredAt:now,revision:order.revision+1,updatedAt:now}).where(and(eq(repairOrders.id,order.id),eq(repairOrders.revision,order.revision)));
     await tx.insert(repairStatusHistory).values({repairOrderId:order.id,previousStatus:'ready',nextStatus:'delivered',note,changedBy:actor.userId,createdAt:now});
     await tx.insert(auditLogs).values({organizationId:actor.organizationId,workshopId:actor.workshopId,actorUserId:actor.userId,action:'repair.delivered',entityType:'repair_order',entityId:order.id,metadata:{notes:note},createdAt:now});
+    return {revision:order.revision+1};
+  });
+}
+
+export type VoidRepairPaymentInput = {orderId:string;paymentId:string;revision:number;reason:string};
+export async function voidRepairPayment(input:VoidRepairPaymentInput) { return voidRepairPaymentForSession(await requirePermission('settings:manage'),input); }
+export async function voidRepairPaymentForSession(actor:Actor,input:VoidRepairPaymentInput) {
+  if(!input || typeof input!=='object' || typeof input.orderId!=='string' || !uuid.test(input.orderId) || typeof input.paymentId!=='string' || !uuid.test(input.paymentId) || !Number.isSafeInteger(input.revision) || input.revision<0 || typeof input.reason!=='string' || !input.reason.trim() || input.reason.trim().length>2000) throw new Error('Indica un motivo de anulación de hasta 2000 caracteres.');
+  return dbTx.transaction(async tx=>{
+    await lockActor(tx,actor,'payments:write',true);
+    const [order]=await tx.select({id:repairOrders.id,status:repairOrders.status,revision:repairOrders.revision}).from(repairOrders).where(and(eq(repairOrders.id,input.orderId),eq(repairOrders.organizationId,actor.organizationId),eq(repairOrders.workshopId,actor.workshopId))).for('update');
+    if(!order) throw new Error('Orden no encontrada.');
+    if(order.revision!==input.revision) throw new Error('La orden fue actualizada por otra persona. Actualiza la página y vuelve a intentarlo.');
+    if(!['received','diagnosis','in_progress','waiting_parts','ready'].includes(order.status)) throw new Error('La orden no admite anulaciones de cobros.');
+    const [payment]=await tx.select({id:payments.id}).from(payments).where(and(eq(payments.id,input.paymentId),eq(payments.organizationId,actor.organizationId),eq(payments.workshopId,actor.workshopId),eq(payments.direction,'inbound'))).for('update');
+    if(!payment) throw new Error('Cobro no encontrado.');
+    const allocations=await tx.select({orderId:paymentAllocations.repairOrderId}).from(paymentAllocations).where(eq(paymentAllocations.paymentId,payment.id));
+    if(allocations.length!==1 || allocations[0].orderId!==order.id) throw new Error('Cobro no encontrado.');
+    await voidPaymentInTransaction(tx,actor,input.paymentId,input.reason);
+    await tx.update(repairOrders).set({revision:order.revision+1,updatedAt:new Date()}).where(and(eq(repairOrders.id,order.id),eq(repairOrders.revision,order.revision)));
     return {revision:order.revision+1};
   });
 }

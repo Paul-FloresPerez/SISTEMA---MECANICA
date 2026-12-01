@@ -12,5 +12,5 @@ export default async function Page({params}:{params:Promise<{id:string}>}) {
   const canWrite = hasPermission(actor.role,'repairs:write');
   const canPurchase = hasPermission(actor.role,'purchases:write');
   const [mechanics, stock, suppliers] = await Promise.all([canWrite ? repairMechanics() : [], canWrite ? repairStockOptions() : [], canPurchase ? listSuppliers() : []]);
-  return <RepairTracking order={order} canWrite={canWrite} mechanics={mechanics} stock={stock} canPurchase={canPurchase} canReadPrice={hasPermission(actor.role,'repairs:price:read')} canEditPrice={hasPermission(actor.role,'repairs:price:write')} canCollect={hasPermission(actor.role,'payments:write')} canDeliver={hasPermission(actor.role,'repairs:deliver')} suppliers={suppliers.filter(s=>s.active).map(({id,name})=>({id,name}))}/>;
+  return <RepairTracking order={order} canWrite={canWrite} mechanics={mechanics} stock={stock} canPurchase={canPurchase} canReadPrice={hasPermission(actor.role,'repairs:price:read')} canEditPrice={hasPermission(actor.role,'repairs:price:write')} canCollect={hasPermission(actor.role,'payments:write')} canVoidPayment={actor.role==='admin'} canDeliver={hasPermission(actor.role,'repairs:deliver')} suppliers={suppliers.filter(s=>s.active).map(({id,name})=>({id,name}))}/>;
 }

@@ -7,6 +7,7 @@ import { RepairParts } from './RepairParts';
 import { RepairPrice } from './RepairPrice';
 import { RepairPayments } from './RepairPayments';
 import { DeliverRepair } from './DeliverRepair';
+import { CancelRepair } from './CancelRepair';
 import { DirectRepairPurchases } from './DirectRepairPurchases';
 import { allowedTransitions, statusLabels } from '../repairs/policy';
 import type { getRepair, repairMechanics, repairStockOptions } from '../repairs/service';
@@ -43,6 +44,8 @@ export function RepairTracking({order, canWrite, mechanics, stock, canPurchase, 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4"><div className="flex gap-3"><User className="w-5 h-5 text-slate-500" aria-hidden="true"/><div><p className="text-xs text-slate-500">Cliente</p><p className="text-sm font-bold">{order.customer}</p></div></div><div className="flex gap-3"><Bike className="w-5 h-5 text-slate-500" aria-hidden="true"/><div><p className="text-xs text-slate-500">Motocicleta</p><p className="text-sm font-bold">{order.motorcycle}</p><p className="text-xs text-slate-500">{order.plate || 'Sin placa'} · {order.mileage === null ? 'Kilometraje no indicado' : `${order.mileage.toLocaleString('es-PE')} km`}</p></div></div></div>
       <div className="border-t border-slate-100 dark:border-slate-800 pt-4 text-xs space-y-3"><div><p className="font-semibold">Problema reportado</p><p className="text-slate-600 dark:text-slate-300 mt-1 whitespace-pre-wrap">{order.problem}</p></div><div><p className="font-semibold">Diagnóstico</p><p className="text-slate-600 dark:text-slate-300 mt-1 whitespace-pre-wrap">{order.diagnosis || 'Pendiente de diagnóstico'}</p></div><p><span className="font-semibold">Mecánico asignado: </span>{order.mechanic || 'Sin asignar'}</p></div>
     </section>
+    {order.status==='cancelled' && <p className="text-xs text-rose-700 dark:text-rose-400">Cancelada {order.cancelledAt ? `el ${momentText(order.cancelledAt)}` : ''} · Motivo: {order.cancellationReason}</p>}
+    {canVoidPayment && ['received','diagnosis','in_progress','waiting_parts','ready'].includes(order.status) && <CancelRepair order={order}/>}
     {order.status==='delivered' && order.deliveredAt && <p className="text-xs text-slate-500">Entregada el {momentText(order.deliveredAt)}</p>}
     {canDeliver && order.status==='ready' && <DeliverRepair orderId={order.id} revision={order.revision} price={order.quotedTotal ?? null} balance={order.balance ?? null}/>}
     {canReadPrice && <RepairPrice orderId={order.id} revision={order.revision} price={order.quotedTotal ?? null} canEdit={canEditPrice && ['received','diagnosis','in_progress','waiting_parts','ready'].includes(order.status)}/>}

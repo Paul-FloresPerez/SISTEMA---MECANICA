@@ -287,3 +287,8 @@ Para piezas de almacén se crea un `void_reversal` vinculado por `reverses_movem
 ### Regularización de compras directas
 
 Una compra directa solo puede devolverse o anularse por un administrador mientras la orden está operativa y no está lista. La orden se bloquea y su revisión se incrementa en la misma transacción. Las devoluciones usan el crédito acumulado redondeado por partida, sin crear movimientos de inventario; el costo activo es el costo histórico menos los créditos, o cero cuando la compra está anulada. Los documentos originales y sus historiales se conservan. Los pagos y reembolsos de compras recibidas siguen disponibles después del cierre operativo.
+
+
+### Cancelación de reparaciones
+
+Solo el administrador puede cancelar una orden no entregada. Bajo bloqueo de la orden se exige neto del cliente cero y se calculan los costos activos de repuestos, compras directas y otros gastos. Si existen costos se requiere confirmación y justificación, conservadas en auditoría con sus importes. La cancelación conserva el precio y elimina la obligación activa del cliente; no crea pagos ni movimientos de inventario. Los pagos y reembolsos a proveedores permanecen disponibles.

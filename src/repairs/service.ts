@@ -1,5 +1,5 @@
 import 'server-only';
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { dbQuery, dbTx } from '../db/client';
 import { customers, motorcycles, repairOrders, repairStatusHistory, documentSequences, memberships, users, auditLogs, repairLines, inventoryBalances, inventoryMovements, products, stockLocations, purchaseLines, purchases, purchaseReturns, purchaseReturnLines, repairExpenses, payments, paymentAllocations } from '../db/schema';
@@ -24,11 +24,11 @@ const refundedExpression = sql<string>`coalesce((select sum(a.amount) from payme
 const moneyPattern = /^(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?$/;
 function cents(value:string) { const [whole,fraction='']=value.split('.'); return BigInt(whole)*100n+BigInt(fraction.padEnd(2,'0')); }
 function formatCents(value:bigint) { return `${value/100n}.${(value%100n).toString().padStart(2,'0')}`; }
-function withFinancials<T extends {quotedTotal?:string|null; received?:string; refunded?:string}>(row:T): T & {grossReceived?:string; refunded?:string; balance?:string|null; financialStatus?:string} {
+function withFinancials<T extends {quotedTotal?:string|null; received?:string; refunded?:string; status?:string}>(row:T): T & {grossReceived?:string; refunded?:string; balance?:string|null; financialStatus?:string} {
   if (!('quotedTotal' in row)) return row;
   const gross=cents(row.received ?? '0'), refunded=cents(row.refunded ?? '0'), paid=gross-refunded, price=row.quotedTotal==null ? null : cents(row.quotedTotal);
-  const balance=price===null ? null : formatCents(price-paid);
-  const financialStatus=price===null ? 'undefined' : price===0n ? 'free' : paid===0n ? 'pending' : paid<price ? 'partial' : 'paid';
+  const balance=row.status==='cancelled' ? '0.00' : price===null ? null : formatCents(price-paid);
+  const financialStatus=row.status==='cancelled' ? 'cancelled' : price===null ? 'undefined' : price===0n ? 'free' : paid===0n ? 'pending' : paid<price ? 'partial' : 'paid';
   return {...row,grossReceived:formatCents(gross),refunded:formatCents(refunded),received:formatCents(paid),balance,financialStatus};
 }
 type Tx = Parameters<Parameters<typeof dbTx.transaction>[0]>[0];
@@ -47,14 +47,15 @@ export async function listRepairsForSession(actor: Actor) {
 export async function getRepair(id: string) {
   const actor = await requirePermission('repairs:read');
   if (!uuid.test(id)) return null;
-  const [order] = await dbQuery.select({ id: repairOrders.id, code: repairOrders.code, customer: repairOrders.customerNameSnapshot, motorcycle: repairOrders.motorcycleSnapshot, plate: repairOrders.plateSnapshot, problem: repairOrders.reportedProblem, status: repairOrders.status, createdAt: repairOrders.createdAt, estimatedDelivery: repairOrders.estimatedDeliveryDate, mechanic: repairOrders.mechanicName, mileage: repairOrders.mileageAtEntry, diagnosis: repairOrders.diagnosisNotes, deliveredAt: repairOrders.deliveredAt, revision: repairOrders.revision, ...(hasPermission(actor.role,'repairs:price:read') ? {quotedTotal:repairOrders.quotedTotal,received:receivedExpression,refunded:refundedExpression} : {}) }).from(repairOrders).where(and(eq(repairOrders.id,id),eq(repairOrders.organizationId,actor.organizationId),eq(repairOrders.workshopId,actor.workshopId))).limit(1);
+  const [order] = await dbQuery.select({ id: repairOrders.id, code: repairOrders.code, customer: repairOrders.customerNameSnapshot, motorcycle: repairOrders.motorcycleSnapshot, plate: repairOrders.plateSnapshot, problem: repairOrders.reportedProblem, status: repairOrders.status, createdAt: repairOrders.createdAt, estimatedDelivery: repairOrders.estimatedDeliveryDate, mechanic: repairOrders.mechanicName, mileage: repairOrders.mileageAtEntry, diagnosis: repairOrders.diagnosisNotes, deliveredAt: repairOrders.deliveredAt, cancelledAt:repairOrders.cancelledAt, cancellationReason:repairOrders.cancellationReason, revision: repairOrders.revision, ...(hasPermission(actor.role,'repairs:price:read') ? {quotedTotal:repairOrders.quotedTotal,received:receivedExpression,refunded:refundedExpression} : {}) }).from(repairOrders).where(and(eq(repairOrders.id,id),eq(repairOrders.organizationId,actor.organizationId),eq(repairOrders.workshopId,actor.workshopId))).limit(1);
   if (!order) return null;
   const history = await dbQuery.select({id:repairStatusHistory.id, previousStatus:repairStatusHistory.previousStatus, nextStatus:repairStatusHistory.nextStatus, note:repairStatusHistory.note, createdAt:repairStatusHistory.createdAt, actor:users.fullName}).from(repairStatusHistory).leftJoin(users,eq(users.id,repairStatusHistory.changedBy)).where(eq(repairStatusHistory.repairOrderId,order.id)).orderBy(desc(repairStatusHistory.createdAt),desc(repairStatusHistory.id));
   const parts = await listRepairPartsForSession(actor, order.id);
   const directParts = await listDirectRepairPartsForSession(actor,order.id);
+  const otherCosts=actor.role==='admin' ? await dbQuery.select({id:repairExpenses.id,description:repairExpenses.description,amount:repairExpenses.amount}).from(repairExpenses).where(and(eq(repairExpenses.repairOrderId,order.id),eq(repairExpenses.organizationId,actor.organizationId),eq(repairExpenses.workshopId,actor.workshopId),isNull(repairExpenses.purchaseLineId))) : undefined;
   const voidActor=alias(users,'void_actor');
   const paymentHistory = hasPermission(actor.role,'payments:read') ? await dbQuery.select({id:payments.id,amount:paymentAllocations.amount,direction:payments.direction,method:payments.method,status:payments.status,paidOn:sql<string>`to_char(${payments.paidAt} at time zone 'America/Lima','YYYY-MM-DD')`,reference:payments.externalReference,notes:payments.note,actor:users.fullName,voidReason:sql<string|null>`${auditLogs.metadata}->>'reason'`,voidedAt:sql<string|null>`to_char(${auditLogs.createdAt} at time zone 'America/Lima','YYYY-MM-DD HH24:MI')`,voidedBy:voidActor.fullName}).from(paymentAllocations).innerJoin(payments,eq(payments.id,paymentAllocations.paymentId)).leftJoin(users,eq(users.id,payments.createdBy)).leftJoin(auditLogs,and(eq(auditLogs.entityId,payments.id),eq(auditLogs.entityType,'payment'),eq(auditLogs.action,'payment.voided'),eq(auditLogs.organizationId,actor.organizationId),eq(auditLogs.workshopId,actor.workshopId))).leftJoin(voidActor,eq(voidActor.id,auditLogs.actorUserId)).where(and(eq(paymentAllocations.repairOrderId,order.id),eq(payments.organizationId,actor.organizationId),eq(payments.workshopId,actor.workshopId),inArray(payments.status,['confirmed','voided']))).orderBy(desc(payments.paidAt),desc(payments.createdAt)) : undefined;
-  return { ...withFinancials(order), history, parts, directParts, ...(paymentHistory ? {paymentHistory} : {}) };
+  return { ...withFinancials(order), history, parts, directParts, ...(otherCosts ? {otherCosts} : {}), ...(paymentHistory ? {paymentHistory} : {}) };
 }
 export async function repairMechanics() {
   const actor = await requirePermission('repairs:write');
@@ -240,6 +241,34 @@ export async function collectRepairPaymentForSession(actor:Actor,input:RepairPay
     await tx.update(repairOrders).set({revision:order.revision+1,updatedAt:new Date()}).where(and(eq(repairOrders.id,order.id),eq(repairOrders.revision,order.revision)));
     await tx.insert(auditLogs).values({organizationId:actor.organizationId,workshopId:actor.workshopId,actorUserId:actor.userId,action:'repair.payment_received',entityType:'payment',entityId:payment.id,metadata:{repairOrderId:order.id}});
     return {id:payment.id};
+  });
+}
+
+export type CancelRepairInput = {id:string;revision:number;reason:string;acceptCosts:boolean;costJustification:string};
+export async function cancelRepair(input:CancelRepairInput) { return cancelRepairForSession(await requirePermission('settings:manage'),input); }
+export async function cancelRepairForSession(actor:Actor,input:CancelRepairInput) {
+  if(!input || typeof input!=='object' || typeof input.id!=='string' || !uuid.test(input.id) || !Number.isSafeInteger(input.revision) || input.revision<0 || typeof input.reason!=='string' || !input.reason.trim() || input.reason.trim().length>2000 || typeof input.acceptCosts!=='boolean' || typeof input.costJustification!=='string' || input.costJustification.trim().length>2000) throw new Error('Comprueba el motivo y los datos de cancelación.');
+  return dbTx.transaction(async tx=>{
+    await lockActor(tx,actor,'repairs:write',true);
+    const [order]=await tx.select({id:repairOrders.id,status:repairOrders.status,revision:repairOrders.revision}).from(repairOrders).where(and(eq(repairOrders.id,input.id),eq(repairOrders.organizationId,actor.organizationId),eq(repairOrders.workshopId,actor.workshopId))).for('update');
+    if(!order) throw new Error('Orden no encontrada.');
+    if(order.revision!==input.revision) throw new Error('La orden fue actualizada por otra persona. Actualiza la página y vuelve a intentarlo.');
+    if(!['received','diagnosis','in_progress','waiting_parts','ready'].includes(order.status)) throw new Error('La orden no admite cancelación.');
+    if(await confirmedRepairReceipts(tx,actor,order.id)!==0n) throw new Error('El importe neto recibido del cliente debe ser cero.');
+    const [costs]=await tx.select({
+      parts:sql<string>`coalesce((select sum(m.total_cost_applied) from repair_lines l join inventory_movements m on m.id=l.inventory_movement_id and m.organization_id=repair_orders.organization_id and m.workshop_id=repair_orders.workshop_id where l.repair_order_id=repair_orders.id and l.source='inventory' and not exists(select 1 from audit_logs a where a.entity_type='repair_line' and a.entity_id=l.id and a.action='repair.part_reversed' and a.organization_id=repair_orders.organization_id and a.workshop_id=repair_orders.workshop_id)),0)::text`,
+      direct:sql<string>`coalesce((select sum(e.amount-coalesce((select sum(rl.credit_amount) from purchase_return_lines rl join purchase_returns r on r.id=rl.purchase_return_id where rl.purchase_line_id=pl.id and r.status='completed' and r.organization_id=repair_orders.organization_id and r.workshop_id=repair_orders.workshop_id),0)) from repair_expenses e join purchase_lines pl on pl.id=e.purchase_line_id and pl.repair_order_id=repair_orders.id and pl.organization_id=repair_orders.organization_id and pl.workshop_id=repair_orders.workshop_id join purchases p on p.id=pl.purchase_id and p.organization_id=repair_orders.organization_id and p.workshop_id=repair_orders.workshop_id and p.status='received' where e.repair_order_id=repair_orders.id and e.organization_id=repair_orders.organization_id and e.workshop_id=repair_orders.workshop_id),0)::text`,
+      other:sql<string>`coalesce((select sum(e.amount) from repair_expenses e where e.repair_order_id=repair_orders.id and e.organization_id=repair_orders.organization_id and e.workshop_id=repair_orders.workshop_id and e.purchase_line_id is null),0)::text`,
+    }).from(repairOrders).where(eq(repairOrders.id,order.id));
+    if([costs.parts,costs.direct,costs.other].some(value=>value.startsWith('-'))) throw new Error('Los costos de la orden son inconsistentes.');
+    const parts=cents(costs.parts),direct=cents(costs.direct),other=cents(costs.other),total=parts+direct+other;
+    if(parts<0n || direct<0n || other<0n) throw new Error('Los costos de la orden son inconsistentes.');
+    if(total>0n && (!input.acceptCosts || !input.costJustification.trim())) throw new Error('Confirma y justifica los costos activos que se conservarán.');
+    const now=new Date(),reason=input.reason.trim(),justification=total>0n ? input.costJustification.trim() : null;
+    await tx.update(repairOrders).set({status:'cancelled',cancelledAt:now,cancelledBy:actor.userId,cancellationReason:reason,revision:order.revision+1,updatedAt:now}).where(and(eq(repairOrders.id,order.id),eq(repairOrders.revision,order.revision)));
+    await tx.insert(repairStatusHistory).values({repairOrderId:order.id,previousStatus:order.status,nextStatus:'cancelled',note:reason,changedBy:actor.userId,createdAt:now});
+    await tx.insert(auditLogs).values({organizationId:actor.organizationId,workshopId:actor.workshopId,actorUserId:actor.userId,action:'repair.cancelled',entityType:'repair_order',entityId:order.id,metadata:{reason,costJustification:justification,costs:{parts:formatCents(parts),direct:formatCents(direct),other:formatCents(other),total:formatCents(total)}},createdAt:now});
+    return {revision:order.revision+1};
   });
 }
 

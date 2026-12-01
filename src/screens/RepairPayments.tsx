@@ -7,7 +7,7 @@ import {collectRepairPaymentAction,voidRepairPaymentAction,refundRepairPaymentAc
 import type {getRepair,RepairPaymentInput} from '../repairs/service';
 type History=NonNullable<NonNullable<Awaited<ReturnType<typeof getRepair>>>['paymentHistory']>;
 const field='w-full px-3 py-2 text-sm bg-slate-50 dark:bg-[#0F141C] border border-slate-200 dark:border-slate-700 rounded-lg';
-const statuses:Record<string,string>={undefined:'Por definir',free:'Gratuito',pending:'Pendiente',partial:'Parcial',paid:'Pagado'};
+const statuses:Record<string,string>={undefined:'Por definir',free:'Gratuito',pending:'Pendiente',partial:'Parcial',paid:'Pagado',cancelled:'Sin obligación'};
 const methods:Record<string,string>={cash:'Efectivo',yape:'Yape',plin:'Plin',bank_transfer:'Transferencia'};
 const today=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Lima',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 export function RepairPayments({orderId,revision,received,grossReceived,refunded,balance,financialStatus,history,canCollect,canVoid}:{orderId:string;revision:number;received:string;grossReceived:string;refunded:string;balance:string|null;financialStatus:string;history:History;canCollect:boolean;canVoid:boolean}) {

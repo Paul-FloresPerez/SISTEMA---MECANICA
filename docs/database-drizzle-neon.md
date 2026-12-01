@@ -268,3 +268,10 @@ La migración posterior debe importar los datos demo una sola vez mediante un sc
 - [Drizzle ORM: transacciones](https://orm.drizzle.team/docs/transactions)
 - [Drizzle Kit: archivo de configuración](https://orm.drizzle.team/docs/drizzle-config-file)
 - [Neon: connection pooling](https://neon.com/docs/connect/connection-pooling)
+
+
+### Devoluciones de dinero en reparaciones
+
+Una devolución efectiva al cliente es un pago confirmado `outbound` con una única asignación a la orden; no cambia el precio, el inventario ni las compras. Los cobros brutos son las asignaciones `inbound` confirmadas y las devoluciones son las `outbound` confirmadas. El importe neto recibido es la diferencia; el saldo pendiente es el precio acordado menos ese neto, o queda por definir si el precio es nulo. La entrega y el límite para nuevos cobros utilizan el neto.
+
+Solo un administrador puede devolver dinero o anular un movimiento financiero de reparación. No se devuelve más que el neto recibido; tampoco se anula un cobro si el neto quedaría negativo, ni una devolución si el neto resultante superaría el precio definido. El bloqueo y revisión de la orden serializan estas operaciones con cobros, precio y entrega; los registros y la auditoría se conservan. La anulación corrige un registro, no realiza una transferencia de dinero.

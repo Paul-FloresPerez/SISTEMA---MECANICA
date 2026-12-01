@@ -1,7 +1,7 @@
 'use server';
 import { revalidatePath } from 'next/cache';
 import { receiveDirectPurchase, type DirectPurchaseInput } from '@/src/purchases/service';
-import { createRepair, updateRepair, addRepairPart, setRepairPrice, collectRepairPayment, deliverRepair, voidRepairPayment, type VoidRepairPaymentInput, type DeliverRepairInput, type RepairPaymentInput, type RepairPriceInput, type RepairInput, type RepairUpdate, type RepairPartInput } from '@/src/repairs/service';
+import { createRepair, updateRepair, addRepairPart, setRepairPrice, collectRepairPayment, deliverRepair, voidRepairPayment, refundRepairPayment, type RepairRefundInput, type VoidRepairPaymentInput, type DeliverRepairInput, type RepairPaymentInput, type RepairPriceInput, type RepairInput, type RepairUpdate, type RepairPartInput } from '@/src/repairs/service';
 export async function createRepairAction(input: RepairInput) {
   try { const order = await createRepair(input); revalidatePath('/reparaciones'); return {id:order.id,error:''}; }
   catch (error) { console.error('Error al recibir motocicleta.'); return {id:'',error:'No se pudo registrar la orden. Comprueba los datos, tus permisos y que la solicitud no se haya registrado antes.'}; }
@@ -32,7 +32,7 @@ export async function receiveDirectPurchaseAction(input:DirectPurchaseInput) {
 
 export async function setRepairPriceAction(input:RepairPriceInput) {
   try { await setRepairPrice(input); revalidatePath('/reparaciones'); revalidatePath(`/reparaciones/${input.id}`); return {error:''}; }
-  catch(error) { const message=error instanceof Error ? error.message : ''; if(message.startsWith('La orden fue actualizada') || message==='La orden no admite cambios de precio.' || message==='El precio no ha cambiado.' || message==='Indica el motivo del cambio de precio.' || message==='Comprueba el importe y el motivo.' || message==='El precio no puede ser inferior a los cobros confirmados.') return {error:message}; return {error:'No se pudo guardar el precio. Comprueba los datos y tus permisos.'}; }
+  catch(error) { const message=error instanceof Error ? error.message : ''; if(message.startsWith('La orden fue actualizada') || message==='La orden no admite cambios de precio.' || message==='El precio no ha cambiado.' || message==='Indica el motivo del cambio de precio.' || message==='Comprueba el importe y el motivo.' || message==='El precio no puede ser inferior al importe neto recibido.') return {error:message}; return {error:'No se pudo guardar el precio. Comprueba los datos y tus permisos.'}; }
 }
 
 export async function collectRepairPaymentAction(input:RepairPaymentInput) {
@@ -47,5 +47,10 @@ export async function deliverRepairAction(input:DeliverRepairInput) {
 
 export async function voidRepairPaymentAction(input:VoidRepairPaymentInput) {
   try {await voidRepairPayment(input);revalidatePath('/reparaciones');revalidatePath(`/reparaciones/${input.orderId}`);return {error:''};}
-  catch(error) {const message=error instanceof Error ? error.message : '';if(message.startsWith('La orden fue actualizada') || message==='La orden no admite anulaciones de cobros.' || message==='El pago ya no está confirmado.' || message==='Indica un motivo de anulación de hasta 2000 caracteres.') return {error:message};return {error:'No se pudo anular el cobro. Comprueba los datos y tus permisos.'};}
+  catch(error) {const message=error instanceof Error ? error.message : '';if(message.startsWith('La orden fue actualizada') || message==='La orden no admite anulaciones de cobros.' || message==='El pago ya no está confirmado.' || message==='No se puede anular el cobro: las devoluciones superarían los cobros.' || message==='No se puede anular la devolución: el importe neto superaría el precio.' || message==='Indica un motivo de anulación de hasta 2000 caracteres.') return {error:message};return {error:'No se pudo anular el cobro. Comprueba los datos y tus permisos.'};}
+}
+
+export async function refundRepairPaymentAction(input:RepairRefundInput) {
+  try {await refundRepairPayment(input);revalidatePath('/reparaciones');revalidatePath(`/reparaciones/${input.orderId}`);return {error:''};}
+  catch(error) {const message=error instanceof Error ? error.message : '';if(message.startsWith('La orden fue actualizada') || ['La orden no admite devoluciones.','Esta solicitud de devolución ya fue registrada.','La devolución excede el importe neto recibido.','La fecha de la devolución no puede ser futura.','Comprueba los datos y el motivo de la devolución.'].includes(message)) return {error:message};return {error:'No se pudo registrar la devolución. Comprueba los datos y tus permisos.'};}
 }

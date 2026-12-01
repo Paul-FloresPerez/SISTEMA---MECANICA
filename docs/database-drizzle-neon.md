@@ -282,3 +282,8 @@ Solo un administrador puede devolver dinero o anular un movimiento financiero de
 La reversión completa se registra en auditoría sobre la partida original y conserva su motivo, responsable y fecha. El bloqueo de la orden y su revisión impiden registrar dos reversiones simultáneas. La partida revertida tiene costo activo cero; su costo histórico permanece visible solo para los roles autorizados. Las piezas del cliente no generan movimientos.
 
 Para piezas de almacén se crea un `void_reversal` vinculado por `reverses_movement_id` al consumo original. La cantidad y el costo total histórico se suman al saldo vigente, con cálculo decimal y recálculo del promedio ponderado. No se reconstruye el saldo anterior ni se alteran movimientos posteriores; el costo total histórico prevalece sobre multiplicar cantidad por costo unitario redondeado.
+
+
+### Regularización de compras directas
+
+Una compra directa solo puede devolverse o anularse por un administrador mientras la orden está operativa y no está lista. La orden se bloquea y su revisión se incrementa en la misma transacción. Las devoluciones usan el crédito acumulado redondeado por partida, sin crear movimientos de inventario; el costo activo es el costo histórico menos los créditos, o cero cuando la compra está anulada. Los documentos originales y sus historiales se conservan. Los pagos y reembolsos de compras recibidas siguen disponibles después del cierre operativo.

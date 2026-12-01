@@ -6,6 +6,7 @@ import { Modal } from '../components/common/Modal';
 import { RepairParts } from './RepairParts';
 import { RepairPrice } from './RepairPrice';
 import { RepairPayments } from './RepairPayments';
+import { DeliverRepair } from './DeliverRepair';
 import { DirectRepairPurchases } from './DirectRepairPurchases';
 import { allowedTransitions, statusLabels } from '../repairs/policy';
 import type { getRepair, repairMechanics, repairStockOptions } from '../repairs/service';
@@ -19,7 +20,7 @@ const field = 'w-full px-3 py-2 text-sm bg-slate-50 dark:bg-[#0F141C] border bor
 const dateText = (value: Date | string | null) => value ? new Intl.DateTimeFormat('es-PE', { dateStyle:'medium', timeZone:'America/Lima' }).format(typeof value === 'string' ? new Date(`${value}T12:00:00Z`) : new Date(value)) : 'Por definir';
 const momentText = (value: Date) => new Intl.DateTimeFormat('es-PE', { dateStyle:'medium', timeStyle:'short', timeZone:'America/Lima' }).format(new Date(value));
 
-export function RepairTracking({order, canWrite, mechanics, stock, canPurchase, canReadPrice, canEditPrice, canCollect, suppliers}:{order:Order; canWrite:boolean; mechanics:Mechanics; stock:Stock; canPurchase:boolean; canReadPrice:boolean; canEditPrice:boolean; canCollect:boolean; suppliers:{id:string;name:string}[]}) {
+export function RepairTracking({order, canWrite, mechanics, stock, canPurchase, canReadPrice, canEditPrice, canCollect, canDeliver, suppliers}:{order:Order; canWrite:boolean; mechanics:Mechanics; stock:Stock; canPurchase:boolean; canReadPrice:boolean; canEditPrice:boolean; canCollect:boolean; canDeliver:boolean; suppliers:{id:string;name:string}[]}) {
   const router = useRouter();
   const [refreshing, startRefresh] = useTransition();
   const [open,setOpen] = useState(false), [busy,setBusy] = useState(false), [error,setError] = useState('');
@@ -42,6 +43,8 @@ export function RepairTracking({order, canWrite, mechanics, stock, canPurchase, 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4"><div className="flex gap-3"><User className="w-5 h-5 text-slate-500" aria-hidden="true"/><div><p className="text-xs text-slate-500">Cliente</p><p className="text-sm font-bold">{order.customer}</p></div></div><div className="flex gap-3"><Bike className="w-5 h-5 text-slate-500" aria-hidden="true"/><div><p className="text-xs text-slate-500">Motocicleta</p><p className="text-sm font-bold">{order.motorcycle}</p><p className="text-xs text-slate-500">{order.plate || 'Sin placa'} · {order.mileage === null ? 'Kilometraje no indicado' : `${order.mileage.toLocaleString('es-PE')} km`}</p></div></div></div>
       <div className="border-t border-slate-100 dark:border-slate-800 pt-4 text-xs space-y-3"><div><p className="font-semibold">Problema reportado</p><p className="text-slate-600 dark:text-slate-300 mt-1 whitespace-pre-wrap">{order.problem}</p></div><div><p className="font-semibold">Diagnóstico</p><p className="text-slate-600 dark:text-slate-300 mt-1 whitespace-pre-wrap">{order.diagnosis || 'Pendiente de diagnóstico'}</p></div><p><span className="font-semibold">Mecánico asignado: </span>{order.mechanic || 'Sin asignar'}</p></div>
     </section>
+    {order.status==='delivered' && order.deliveredAt && <p className="text-xs text-slate-500">Entregada el {momentText(order.deliveredAt)}</p>}
+    {canDeliver && order.status==='ready' && <DeliverRepair orderId={order.id} revision={order.revision} price={order.quotedTotal ?? null} balance={order.balance ?? null}/>}
     {canReadPrice && <RepairPrice orderId={order.id} revision={order.revision} price={order.quotedTotal ?? null} canEdit={canEditPrice && ['received','diagnosis','in_progress','waiting_parts','ready'].includes(order.status)}/>}
     {canReadPrice && <RepairPayments orderId={order.id} revision={order.revision} received={order.received ?? '0.00'} balance={order.balance ?? null} financialStatus={order.financialStatus ?? 'undefined'} history={order.paymentHistory ?? []} canCollect={canCollect && ['received','diagnosis','in_progress','waiting_parts','ready'].includes(order.status)}/>}
     <DirectRepairPurchases orderId={order.id} revision={order.revision} parts={order.directParts} suppliers={suppliers} canAdd={canPurchase && ['received','diagnosis','in_progress','waiting_parts'].includes(order.status)}/>

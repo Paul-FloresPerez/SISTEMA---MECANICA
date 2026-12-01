@@ -42,7 +42,7 @@ export async function listRepairsForSession(actor: Actor) {
 export async function getRepair(id: string) {
   const actor = await requirePermission('repairs:read');
   if (!uuid.test(id)) return null;
-  const [order] = await dbQuery.select({ id: repairOrders.id, code: repairOrders.code, customer: repairOrders.customerNameSnapshot, motorcycle: repairOrders.motorcycleSnapshot, plate: repairOrders.plateSnapshot, problem: repairOrders.reportedProblem, status: repairOrders.status, createdAt: repairOrders.createdAt, estimatedDelivery: repairOrders.estimatedDeliveryDate, mechanic: repairOrders.mechanicName, mileage: repairOrders.mileageAtEntry, diagnosis: repairOrders.diagnosisNotes, revision: repairOrders.revision, ...(hasPermission(actor.role,'repairs:price:read') ? {quotedTotal:repairOrders.quotedTotal,received:receivedExpression} : {}) }).from(repairOrders).where(and(eq(repairOrders.id,id),eq(repairOrders.organizationId,actor.organizationId),eq(repairOrders.workshopId,actor.workshopId))).limit(1);
+  const [order] = await dbQuery.select({ id: repairOrders.id, code: repairOrders.code, customer: repairOrders.customerNameSnapshot, motorcycle: repairOrders.motorcycleSnapshot, plate: repairOrders.plateSnapshot, problem: repairOrders.reportedProblem, status: repairOrders.status, createdAt: repairOrders.createdAt, estimatedDelivery: repairOrders.estimatedDeliveryDate, mechanic: repairOrders.mechanicName, mileage: repairOrders.mileageAtEntry, diagnosis: repairOrders.diagnosisNotes, deliveredAt: repairOrders.deliveredAt, revision: repairOrders.revision, ...(hasPermission(actor.role,'repairs:price:read') ? {quotedTotal:repairOrders.quotedTotal,received:receivedExpression} : {}) }).from(repairOrders).where(and(eq(repairOrders.id,id),eq(repairOrders.organizationId,actor.organizationId),eq(repairOrders.workshopId,actor.workshopId))).limit(1);
   if (!order) return null;
   const history = await dbQuery.select({id:repairStatusHistory.id, previousStatus:repairStatusHistory.previousStatus, nextStatus:repairStatusHistory.nextStatus, note:repairStatusHistory.note, createdAt:repairStatusHistory.createdAt, actor:users.fullName}).from(repairStatusHistory).leftJoin(users,eq(users.id,repairStatusHistory.changedBy)).where(eq(repairStatusHistory.repairOrderId,order.id)).orderBy(desc(repairStatusHistory.createdAt),desc(repairStatusHistory.id));
   const parts = await listRepairPartsForSession(actor, order.id);
@@ -207,5 +207,25 @@ export async function collectRepairPaymentForSession(actor:Actor,input:RepairPay
     await tx.update(repairOrders).set({revision:order.revision+1,updatedAt:new Date()}).where(and(eq(repairOrders.id,order.id),eq(repairOrders.revision,order.revision)));
     await tx.insert(auditLogs).values({organizationId:actor.organizationId,workshopId:actor.workshopId,actorUserId:actor.userId,action:'repair.payment_received',entityType:'payment',entityId:payment.id,metadata:{repairOrderId:order.id}});
     return {id:payment.id};
+  });
+}
+
+export type DeliverRepairInput = {id:string;revision:number;notes:string};
+export async function deliverRepair(input:DeliverRepairInput) { return deliverRepairForSession(await requirePermission('repairs:deliver'),input); }
+export async function deliverRepairForSession(actor:Actor,input:DeliverRepairInput) {
+  if(!input || typeof input!=='object' || typeof input.id!=='string' || !uuid.test(input.id) || !Number.isSafeInteger(input.revision) || input.revision<0 || typeof input.notes!=='string' || input.notes.trim().length>2000) throw new Error('Comprueba los datos de la entrega.');
+  return dbTx.transaction(async tx=>{
+    await lockActor(tx,actor,'repairs:deliver');
+    const [order]=await tx.select({id:repairOrders.id,status:repairOrders.status,revision:repairOrders.revision,price:repairOrders.quotedTotal}).from(repairOrders).where(and(eq(repairOrders.id,input.id),eq(repairOrders.organizationId,actor.organizationId),eq(repairOrders.workshopId,actor.workshopId))).for('update');
+    if(!order) throw new Error('Orden no encontrada.');
+    if(order.revision!==input.revision) throw new Error('La orden fue actualizada por otra persona. Actualiza la página y vuelve a intentarlo.');
+    if(order.status!=='ready') throw new Error('La orden debe estar lista para entrega.');
+    if(order.price===null) throw new Error('Define el precio global antes de entregar.');
+    if(await confirmedRepairReceipts(tx,actor,order.id)<cents(order.price)) throw new Error('La orden tiene un saldo pendiente.');
+    const now=new Date(),note=input.notes.trim()||null;
+    await tx.update(repairOrders).set({status:'delivered',deliveredAt:now,revision:order.revision+1,updatedAt:now}).where(and(eq(repairOrders.id,order.id),eq(repairOrders.revision,order.revision)));
+    await tx.insert(repairStatusHistory).values({repairOrderId:order.id,previousStatus:'ready',nextStatus:'delivered',note,changedBy:actor.userId,createdAt:now});
+    await tx.insert(auditLogs).values({organizationId:actor.organizationId,workshopId:actor.workshopId,actorUserId:actor.userId,action:'repair.delivered',entityType:'repair_order',entityId:order.id,metadata:{notes:note},createdAt:now});
+    return {revision:order.revision+1};
   });
 }

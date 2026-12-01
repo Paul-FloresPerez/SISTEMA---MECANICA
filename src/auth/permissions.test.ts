@@ -15,6 +15,8 @@ test('roles grant only their intended permissions', () => {
   assert.equal(hasPermission('mechanic', 'payments:write'), false);
   assert.equal(hasPermission('cashier', 'cash:write'), true);
   assert.equal(hasPermission('cashier', 'repairs:write'), false);
+  for (const role of ['admin', 'workshop_manager', 'cashier'] as const) assert.equal(hasPermission(role, 'repairs:deliver'), true);
+  assert.equal(hasPermission('mechanic', 'repairs:deliver'), false);
   assert.equal(hasPermission('mechanic', 'customers:write'), true);
   assert.equal(hasPermission('mechanic', 'motorcycles:write'), true);
   assert.equal(hasPermission('cashier', 'inventory:read'), true);

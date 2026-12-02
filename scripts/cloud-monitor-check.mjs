@@ -17,8 +17,11 @@ try {
   stage = 'dashboard';
   const dashboard = await json('http://127.0.0.1:3002/api/dashboards/uid/zona-racing-cloud'); assert.equal(dashboard.dashboard.uid, 'zona-racing-cloud'); assert.equal(dashboard.dashboard.panels.length, 12);
   stage = 'eventos';
-  const logs = new URL('http://127.0.0.1:3002/api/datasources/proxy/uid/loki/loki/api/v1/query');
-  logs.searchParams.set('query', '{service="zona-racing",source="monitor"}'); logs.searchParams.set('limit', '100');
+  const logs = new URL('http://127.0.0.1:3002/api/datasources/proxy/uid/loki/loki/api/v1/query_range');
+  logs.searchParams.set('query', '{service="zona-racing",source="monitor"}');
+  logs.searchParams.set('limit', '500');
+  logs.searchParams.set('start', `${BigInt(Date.now() - 120000) * 1000000n}`);
+  logs.searchParams.set('end', `${BigInt(Date.now()) * 1000000n}`);
   const result = await json(logs); assert.ok(result.data.result.length >= expected);
   const replicas = await query('zr_process_info');
   assert.equal(replicas.length, expected);

@@ -70,3 +70,5 @@ Captura, sin mostrar variables de entorno, cadenas de conexión, contraseñas, c
 7. Un esquema propio de la arquitectura: navegador → contenedor Next.js → rama Neon de demostración. Identifica la conexión con pooling y la conexión directa de administración sin mostrar direcciones.
 
 Pendiente para etapas posteriores: proxy y HTTPS, balanceo, coordinación de caché si se utiliza, monitorización y pruebas de carga. La ejecución de dos réplicas locales no demuestra por sí sola alta disponibilidad ni un balanceador funcional.
+
+Para la segunda etapa y su estado de validación, consulta [Compose y Nginx](cloud-compose.md).

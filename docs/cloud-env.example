@@ -1,0 +1,4 @@
+# Copia este archivo a .env.cloud.local y completa los valores de una rama o
+# proyecto Neon exclusivo para demostración. No pegues credenciales en el chat.
+DATABASE_URL=
+DATABASE_URL_UNPOOLED=

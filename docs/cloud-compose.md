@@ -61,3 +61,5 @@ Esperar a `healthy`, repetir el reparto y comprobar sesión. Para demostrar rein
 - `/login`: 200; ruta protegida sin sesión: 307; HTTP: 308. Consulta `SELECT 1` de solo lectura a la conexión cloud con pooling: correcta; el archivo de ejecución coincide con el archivo cloud.
 - `npm test`: 14 pruebas aprobadas; `npm run lint` y `npm run build`: correctos.
 - La ejecución de `docker stop` fue rechazada por la política de la plataforma, antes de ejecutar el comando. No hay resultados reales de caída o recuperación. No se verificó una sesión autenticada entre réplicas.
+
+Para la etapa de monitoreo y sus limitaciones, consulta [Monitoreo académico](cloud-monitoring.md).

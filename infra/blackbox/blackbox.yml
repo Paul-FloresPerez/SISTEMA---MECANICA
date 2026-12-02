@@ -1,0 +1,9 @@
+modules:
+  https_local:
+    prober: http
+    timeout: 5s
+    http:
+      valid_status_codes: [200]
+      preferred_ip_protocol: ip4
+      tls_config:
+        insecure_skip_verify: true

@@ -72,3 +72,5 @@ Captura tres objetivos, tres series y el reparto de Nginx. Si el chequeo se ejec
 - En una muestra con tres réplicas se observaron aproximadamente 0,0325 / 0,0346 / 0,0324 núcleos, 61,0 / 61,1 / 61,0 MB de memoria, `pg_up=1`, tres procesos saludables y latencia HTTPS de 0,0068 s. Son valores puntuales, no una prueba de carga.
 - Después de recrear simultáneamente las tres aplicaciones se observaron 18 respuestas 502 durante la actualización del DNS de Nginx; en la siguiente medición hubo 18 respuestas 200, seis por réplica. La recreación simultánea puede interrumpir el servicio; no se demuestra alta disponibilidad continua.
 - Pasaron las 14 pruebas existentes, la comprobación de tipos, la compilación y `nginx -t`. Las pruebas pendientes de sesión autenticada y caída/recuperación de la etapa anterior siguen pendientes.
+
+Para la prueba de carga y sus resultados, consulta [Pruebas k6](cloud-k6.md).

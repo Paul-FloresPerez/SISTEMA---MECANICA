@@ -1,6 +1,6 @@
 # Segunda etapa: Compose y Nginx (validación parcial)
 
-Estado: infraestructura iniciada y comprobada en local, pero la continuidad de sesión autenticada y la caída/recuperación siguen pendientes de validación. No presentar esta etapa como completamente validada.
+Estado: infraestructura iniciada y comprobada en local. El 8 de diciembre se verificó una misma sesión de demostración a través de tres réplicas; la caída y recuperación con sesión sigue pendiente. Consulta [Pruebas k6](cloud-k6.md).
 
 Arquitectura: navegador → Nginx (HTTPS local) → réplicas Next.js → Neon cloud. `backend` es una red interna compartida por Nginx y las aplicaciones; `egress` permite a las aplicaciones contactar Neon; `ingress` permite publicar solo Nginx en localhost. Las aplicaciones no publican puertos. No se implementa caché compartida: mantener páginas autenticadas dinámicas y usar la misma imagen para todas las réplicas, por su clave de Server Actions y build ID. Cada réplica usa su propio pool de conexiones. Nginx usa DNS de Docker con actualización periódica y reintenta errores de conexión; no sustituye una comprobación activa de Neon. El healthcheck es de vida, no de base de datos. Las sesiones se almacenan en PostgreSQL; esto no demuestra por sí solo continuidad real durante una caída.
 
@@ -52,7 +52,7 @@ docker start zona-racing-cloud-app-3
 docker compose -f compose.cloud.yaml ps
 ```
 
-Esperar a `healthy`, repetir el reparto y comprobar sesión. Para demostrar reinicio automático se necesita además una caída del proceso distinta de `docker stop`; registrarla por separado. No se han ejecutado estas pruebas de caída ni autenticación en esta ejecución.
+Esperar a `healthy`, repetir el reparto y comprobar sesión. Para demostrar reinicio automático se necesita además una caída del proceso distinta de `docker stop`; registrarla por separado. La prueba controlada de caída y recuperación sigue pendiente. La sesión entre las tres réplicas se verificó el 8 de diciembre; consulta [Pruebas k6](cloud-k6.md).
 
 ## Resultados observados el 1 de diciembre de 2026 (Lima)
 

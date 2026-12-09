@@ -1,0 +1,26 @@
+services:
+  app-transition:
+    profiles: [transition]
+    image: zona-racing:cloud-final
+    entrypoint: ["node", "/opt/zr/cloud-monitor.mjs"]
+    env_file: .env.cloud.runtime.local
+    restart: unless-stopped
+    cpus: 1.0
+    mem_limit: 768m
+    init: true
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - ./scripts/cloud-monitor.mjs:/opt/zr/cloud-monitor.mjs:ro
+      - ./scripts/lib/safe-errors.mjs:/opt/zr/safe-errors.mjs:ro
+    networks:
+      backend:
+        aliases: [app]
+      monitoring:
+        aliases: [app]
+      egress: {}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+      retries: 3

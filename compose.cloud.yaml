@@ -51,7 +51,7 @@ services:
     cpus: 0.5
     mem_limit: 384m
     security_opt: ["no-new-privileges:true"]
-    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus", "--storage.tsdb.retention.time=1d", "--storage.tsdb.retention.size=500MB"]
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus", "--storage.tsdb.retention.time=1d", "--storage.tsdb.retention.size=500MB", "--web.enable-remote-write-receiver"]
     volumes:
       - ./infra/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus-data:/prometheus
@@ -106,6 +106,22 @@ services:
       - ./infra/grafana/dashboards:/var/lib/grafana/dashboards:ro
     ports: ["127.0.0.1:3002:3000"]
     networks: [monitoring, ingress]
+  k6:
+    profiles: [loadtest]
+    image: grafana/k6:0.54.0
+    security_opt: ["no-new-privileges:true"]
+    cpus: 1.0
+    mem_limit: 256m
+    env_file:
+      - path: .env.k6.local
+        required: false
+    environment:
+      K6_PROMETHEUS_RW_SERVER_URL: http://prometheus:9090/api/v1/write
+      K6_PROMETHEUS_RW_TREND_STATS: "avg,p(95)"
+    volumes:
+      - ./infra/k6:/scripts:ro
+      - ./test-results/k6:/results
+    networks: [backend, monitoring]
 networks:
   backend:
     internal: true

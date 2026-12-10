@@ -1,6 +1,6 @@
 # Segunda etapa: Compose y Nginx (validación parcial)
 
-Estado: infraestructura iniciada y comprobada en local. El 8 de diciembre se verificó una misma sesión de demostración a través de tres réplicas; la caída y recuperación con sesión sigue pendiente. Consulta [Pruebas k6](cloud-k6.md).
+Estado: infraestructura iniciada y comprobada en local. Se verificó continuidad de sesión entre réplicas y, el 9 de diciembre, una parada controlada con tráfico autenticado. Consulta [el ensayo de fallos](cloud-fault.md).
 
 Arquitectura: navegador → Nginx (HTTPS local) → réplicas Next.js → Neon cloud. `backend` es una red interna compartida por Nginx y las aplicaciones; `egress` permite a las aplicaciones contactar Neon; `ingress` permite publicar solo Nginx en localhost. Las aplicaciones no publican puertos. No se implementa caché compartida: mantener páginas autenticadas dinámicas y usar la misma imagen para todas las réplicas, por su clave de Server Actions y build ID. Cada réplica usa su propio pool de conexiones. Nginx usa DNS de Docker con actualización periódica y reintenta errores de conexión; no sustituye una comprobación activa de Neon. El healthcheck es de vida, no de base de datos. Las sesiones se almacenan en PostgreSQL; esto no demuestra por sí solo continuidad real durante una caída.
 
@@ -41,7 +41,7 @@ curl.exe -ksS https://127.0.0.1:8443/api/health
 
 Capturar los estados `healthy`, la distribución con dos y tres réplicas, el certificado local y la página de acceso sin datos reales. No capturar configuración de contenedores, variables, cookies, contraseñas ni registros sensibles. Los resultados pueden diferir en ejecuciones posteriores.
 
-## Pruebas pendientes de autenticación y caída
+## Procedimiento de autenticación y caída
 
 Con una cuenta de demostración autorizada de la rama cloud, iniciar sesión en HTTPS. Repetir accesos a una página protegida verificando que permanezca autenticada mientras `X-ZR-Upstream` muestra distintas réplicas; no mostrar la cookie ni datos reales. Tras el inicio de sesión, probar la caída de la tercera réplica, registrar códigos y destinos antes, durante y después, y comprobar que la sesión sigue activa. Comandos para la réplica de este proyecto (una parada manual no activa la política de reinicio):
 
@@ -52,7 +52,7 @@ docker start zona-racing-cloud-app-3
 docker compose -f compose.cloud.yaml ps
 ```
 
-Esperar a `healthy`, repetir el reparto y comprobar sesión. Para demostrar reinicio automático se necesita además una caída del proceso distinta de `docker stop`; registrarla por separado. La prueba controlada de caída y recuperación sigue pendiente. La sesión entre las tres réplicas se verificó el 8 de diciembre; consulta [Pruebas k6](cloud-k6.md).
+Esperar a `healthy`, repetir el reparto y comprobar sesión. Para demostrar reinicio automático se necesita además una caída del proceso distinta de `docker stop`; registrarla por separado. La prueba controlada de parada y recuperación con sesión se completó el 9 de diciembre; consulta [el ensayo de fallos](cloud-fault.md).
 
 ## Resultados observados el 1 de diciembre de 2026 (Lima)
 

@@ -61,7 +61,7 @@ docker compose -f compose.cloud.yaml ps app
 node scripts/cloud-k6-preflight.mjs
 docker compose -f compose.cloud.yaml -f compose.cloud.transition.yaml --profile transition up -d --no-deps --scale app-transition=0 app-transition
 ```
-Con la cuenta de demostración se verificó por separado una misma sesión en las tres réplicas, con 18 solicitudes de lectura a clientes, inventario y reparaciones y todos los estados esperados. No se ha ejecutado una prueba de caída de réplica con sesión bajo carga.
+Con la cuenta de demostración se verificó por separado una misma sesión en las tres réplicas, con 18 solicitudes de lectura a clientes, inventario y reparaciones y todos los estados esperados. El 9 de diciembre se completó una parada controlada con tráfico y sesión autenticada; los resultados están en [cloud-fault.md](cloud-fault.md).
 
 ## Capturas para el informe
 

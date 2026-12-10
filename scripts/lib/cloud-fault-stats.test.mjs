@@ -23,3 +23,7 @@ test('empty phases remain empty and p95 is interpolated', () => {
   assert.equal(p.antes.requests,1); assert.equal(p.durante.requests,0); assert.equal(p.despues.requests,0);
   assert.equal(findRejoined([],{}),undefined);
 });
+test('reincorporación toma la primera respuesta por tiempo aun si llegan desordenadas', () => {
+  const e=[{t:40,route:'/clientes',status:200,ms:1,upstreams:['172.19.0.2:3000']},{t:31,route:'/inventario',status:200,ms:1,upstreams:['172.19.0.2:3000']}];
+  assert.equal(findRejoined(e,{healthy_observed_at:30,backend_after:'172.19.0.2'}).t,31);
+});

@@ -6,7 +6,7 @@ const requests = new Counter('zr_fault_requests');
 const failed = new Counter('zr_fault_failures');
 const latency = new Trend('zr_fault_latency_ms', true);
 export const options = {
-  scenarios: { trafico: { executor: 'constant-vus', vus: 5, duration: __ENV.FAULT_SMOKE === '1' ? '3s' : '4m', gracefulStop: '20s' } }, insecureSkipTLSVerify: true,
+  scenarios: { trafico: { executor: 'constant-vus', vus: 5, duration: __ENV.FAULT_SMOKE === '1' ? '3s' : '10m', gracefulStop: '20s' } }, insecureSkipTLSVerify: true,
   systemTags: ['status', 'method', 'name', 'scenario', 'expected_response'],
   tags: { experimento: 'fallo_replica', corrida: __ENV.RUN_ID || 'sin_id' },
 };

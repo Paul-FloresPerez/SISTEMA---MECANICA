@@ -28,5 +28,5 @@ export function partitionEvents(events, markers) {
 }
 export function findRejoined(events, markers) {
   if (!markers.backend_after || !markers.healthy_observed_at) return undefined;
-  return events.find(e => e.t >= markers.healthy_observed_at && e.status === 200 && e.route !== '/api/health' && e.upstreams.some(u => u === `${markers.backend_after}:3000`));
+  return events.filter(e => e.t >= markers.healthy_observed_at && e.status === 200 && e.route !== '/api/health' && e.upstreams.some(u => u === `${markers.backend_after}:3000`)).reduce((first, e) => !first || e.t < first.t ? e : first, undefined);
 }

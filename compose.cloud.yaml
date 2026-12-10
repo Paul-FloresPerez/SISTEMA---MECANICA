@@ -70,7 +70,7 @@ services:
   postgres-exporter:
     image: prometheuscommunity/postgres-exporter:v0.16.0
     env_file: .env.cloud.monitor.local
-    command: ["--disable-default-metrics", "--disable-settings-metrics"]
+    command: ["--disable-default-metrics", "--disable-settings-metrics", "--no-collector.stat_bgwriter"]
     restart: unless-stopped
     cpus: 0.25
     mem_limit: 128m

@@ -31,7 +31,8 @@ services:
     volumes:
       - ./infra/k6/auth.js:/scripts/auth.js:ro
       - ./infra/drp/verify.js:/scripts/verify.js:ro
-    networks: [backend]
+      - ./infra/drp/browser-regression.js:/scripts/browser-regression.js:ro
+    networks: [backend, ingress]
 networks:
   backend:
     internal: true

@@ -8,6 +8,8 @@ La aplicación existente utiliza el transporte HTTP/WebSocket de Neon; por ello 
 
 El proyecto Compose `zona-racing-drp` es independiente de `zona-racing-cloud`. Inicia la misma imagen de la aplicación, con su base restaurada, y un Nginx local en el puerto 9443. Los contenedores originales y los resultados k6 anteriores no se recrean ni se eliminan. La rama de prueba y sus datos dejarán de estar disponibles cuando Neon la elimine; el resumen local seguirá disponible. No es almacenamiento de respaldos a largo plazo.
 
+El proxy DRP transmite el `Host` público original, incluido el puerto 9443, para que Next.js pueda contrastarlo con `Origin`. Además traduce la cookie de sesión del proxy a `__Host-zr_drp_session`; la aplicación sigue utilizando internamente su nombre original. Así una sesión de `localhost:8443` no se confunde con una de `localhost:9443`, ya que las cookies no se aíslan por puerto. El proxy DRP solo reenvía la cookie de sesión necesaria para esta aplicación; si se agregan nuevas cookies o varias cabeceras `Set-Cookie`, habrá que revisar esa traducción. Este aislamiento no altera la configuración del proxy cloud.
+
 ## Procedimiento reproducible
 
 Requisitos: Docker Desktop, imagen `zona-racing:cloud-final`, certificado local existente en `.cloud-tls`, Node.js con dependencias instaladas y herramientas de cliente PostgreSQL 18 en `C:\Program Files\PostgreSQL\18\bin`. También se requiere que `.env.cloud.local` y `.env` existan para verificar que los endpoints sean distintos; no se imprimen sus valores. `DRP_PG_BIN` permite usar otro directorio que contenga las herramientas PostgreSQL 18.
@@ -34,6 +36,15 @@ node scripts/drp-evidence.mjs <identificador>
 Get-Content test-results\drp\<identificador>-validacion.json
 docker compose -f compose.drp.yaml ps
 docker compose -f compose.cloud.yaml ps
+docker compose -f compose.drp.yaml --profile verify run --rm verify run --quiet /scripts/browser-regression.js
+```
+
+La última orden comprueba el acceso por el puerto publicado, que una cookie cloud ficticia no autentique DRP ni sea sobrescrita y que se muestre el cliente ficticio restaurado. La prueba utiliza Docker Desktop y `host.docker.internal` y no muestra las credenciales. Para aplicar únicamente cambios en el proxy DRP existente, se puede comprobar y recargar sin recrear bases ni aplicaciones:
+
+```powershell
+docker compose -f compose.drp.yaml exec -T nginx nginx -t
+if ($LASTEXITCODE -ne 0) { throw 'Configuración Nginx inválida; no recargar.' }
+docker compose -f compose.drp.yaml exec -T nginx nginx -s reload
 ```
 
 La validación adicional es de solo lectura y compara los eventos en ambas bases. Para evitar sobrescribir evidencias, solo puede crear una vez su archivo de validación por ejecución. `drp-run.mjs` también registra los resultados sin mostrar credenciales ni errores originales de PostgreSQL. La ejecución requiere una rama nueva por ensayo: no intentar reiniciar el guion sobre una rama poblada o un destino parcialmente restaurado.

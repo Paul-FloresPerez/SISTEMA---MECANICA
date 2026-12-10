@@ -35,7 +35,7 @@ URLs locales:
 - Disponibilidad y latencia: `probe_success` y `probe_duration_seconds` miden la petición HTTPS de Blackbox a Nginx y la aplicación, no todas las rutas. Como el certificado es local y autofirmado, la sonda no valida su cadena ni nombre; no usar esta configuración para producción.
 - PostgreSQL: `pg_up` es la disponibilidad de la conexión Neon observada por postgres-exporter. `up{job="postgres"}` es la accesibilidad del exportador y puede valer 1 aunque `pg_up` sea 0. Una respuesta saludable del proceso no garantiza conexión a PostgreSQL. No se realiza una prueba de desconexión de Neon en esta ejecución.
 
-Prometheus guarda hasta un día o 500 MB de datos, lo que se alcance primero. Grafana y Loki usan configuración aprovisionada y no requieren editarse en la interfaz. Loki almacena datos en un tmpfs de hasta 128 MB: los eventos se pierden al recrear o reiniciar Loki, independientemente del límite temporal de 24 horas.
+Prometheus guarda hasta siete días o 500 MB de datos, lo que se alcance primero. Grafana y Loki usan configuración aprovisionada y no requieren editarse en la interfaz. Loki almacena datos en un tmpfs de hasta 128 MB: los eventos se pierden al recrear o reiniciar Loki, independientemente del límite temporal de 24 horas.
 
 ## Logs seguros
 

@@ -42,7 +42,7 @@ node scripts/cloud-k6-table.mjs @archivos
 Get-Content test-results/k6/comparacion.md
 ```
 
-El generador rechaza filas incompletas y no sobrescribe `comparacion.md`. Para repetirlo, conserva o renombra la tabla anterior antes de generar otra. Las métricas Prometheus se retienen como máximo un día o 500 MB; captura las gráficas mientras estén disponibles. En Grafana cambia el intervalo temporal para cada ensayo; las etiquetas indican réplicas y VU.
+El generador rechaza filas incompletas y no sobrescribe `comparacion.md`. Para repetirlo, conserva o renombra la tabla anterior antes de generar otra. Las métricas Prometheus se retienen como máximo siete días o 500 MB; captura las gráficas mientras estén disponibles. En Grafana cambia el intervalo temporal para cada ensayo; las etiquetas indican réplicas y VU.
 
 ## Balanceador y continuidad
 
@@ -72,3 +72,5 @@ Con la cuenta de demostración se verificó por separado una misma sesión en la
 5. Los resultados de las sondas de continuidad y la limitación de la solicitud `000`, sin capturar registros generales, contraseñas, cookies, cadenas de conexión ni datos reales.
 
 La documentación de los resultados reales se encuentra en `docs/cloud-k6-results.md`. La cuenta de demostración y los datos ficticios persisten en la rama cloud; planificar su gestión posterior sin borrar datos ajenos.
+
+Para el ensayo de tolerancia a fallos y su estado actual, consulta [cloud-fault.md](cloud-fault.md).
